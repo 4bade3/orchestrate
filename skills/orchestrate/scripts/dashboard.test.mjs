@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { statusOf, parseTitle, shortModel, buildTree, summarize, fmt, render, ROW_H } from './dashboard.mjs';
+import { statusOf, parseTitle, shortModel, buildTree, summarize, fmt, fold, render, ROW_H } from './dashboard.mjs';
 
 const script = fileURLToPath(new URL('./dashboard.mjs', import.meta.url));
 const NOW = Date.parse('2026-12-21T10:00:00Z');
@@ -26,8 +26,9 @@ test('statusOf maps thread states to four card states', () => {
 test('parseTitle reads round and score', () => {
   assert.deepEqual(parseTitle('Critic round 6'), { round: 6, score: null });
   assert.deepEqual(parseTitle('Critic round 2 · 9/10'), { round: 2, score: 9 });
-  assert.deepEqual(parseTitle('Review 8.5 / 10'), { round: null, score: 8.5 });
+  assert.deepEqual(parseTitle('Review · 8.5 / 10'), { round: null, score: 8.5 });
   assert.deepEqual(parseTitle('Builder'), { round: null, score: null });
+  assert.deepEqual(parseTitle('Add R2 storage, fix 10/10 spacing'), { round: null, score: null });
 });
 
 test('shortModel and fmt', () => {
@@ -74,7 +75,7 @@ test('render: running card has live timers, fixed row height and theme variables
   const r = render(snap([th('r', null, 'Root <task>', 'running', 30), th('a', 'r', 'Critic round 2 · 9/10', 'running', 5)]));
   assert.equal(r.done, false);
   assert.equal(r.rows, 2);
-  assert.equal(r.height, 32 + 2 * ROW_H + 8);
+  assert.equal(r.height, 40 + 2 * ROW_H + 16);
   assert.match(r.html, /data-live/);
   assert.match(r.html, /<script>/);
   assert.match(r.html, /var\(--info\)/);
@@ -135,4 +136,48 @@ test('cli: reads stdin and fails cleanly on a missing root', async t => {
   const bad = spawnSync(process.execPath, [script, '-', '--out', join(dir, 'b.html')], { input: JSON.stringify({ rootThreadId: 'nope', threads: [] }), encoding: 'utf8' });
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /not in snapshot/);
+});
+
+test('since drops earlier requests and starts the clock at the request', () => {
+  const threads = [th('r', null, 'root', 'running', 600), th('old', 'r', 'old request', 'completed', 500), th('a', 'r', 'new', 'running', 20)];
+  const r = render(snap(threads, { since: at(25) }));
+  assert.equal(r.rows, 2);
+  assert.doesNotMatch(r.html, /old request/);
+  assert.match(r.html, />25m 00s</);
+});
+
+test('fold shows the latest finished worker plus one summary row', () => {
+  const kids = [1, 2, 3, 4, 5].map(i => th(`k${i}`, 'a', `Critic round ${i} · ${i + 4}/10`, 'completed', 30 - i));
+  const rows = buildTree([th('r', null, 'root', 'running', 40), th('a', 'r', 'lead', 'running', 35), ...kids, th('w', 'a', 'live', 'running', 2)], 'r');
+  const out = fold(rows);
+  assert.equal(out.length, 5);
+  assert.equal(out.find(r => r.summary).t.title, '4 done');
+  assert.equal(out.find(r => r.summary).score, 8);
+  const r = render(snap([th('r', null, 'root', 'running', 40), th('a', 'r', 'lead', 'running', 35), ...kids, th('w', 'a', 'live', 'running', 2)]));
+  assert.match(r.html, /<b>5<\/b>/); // header still counts every finished thread
+});
+
+test('height is capped for html_render and rows are capped', () => {
+  const threads = [th('r', null, 'root', 'running', 900)];
+  for (let i = 0; i < 150; i++) threads.push(th(`a${i}`, 'r', `lead ${i}`, 'running', 800 - i));
+  const r = render(snap(threads));
+  assert.ok(r.height <= 2000);
+  assert.ok(r.rows <= 66);
+});
+
+test('bad input cannot inject script or print NaN', () => {
+  const r = render({ rootThreadId: 'r', now: '0;alert(1)//', threads: [{ threadId: 'r', title: 'root', status: 'running' }] });
+  assert.doesNotMatch(r.html, /alert\(1\)/);
+  assert.doesNotMatch(r.html, /NaN/);
+});
+
+test('cli --state merges ticks by threadId', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'dash-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const state = join(dir, 'state.json'), out = join(dir, 'o.html');
+  const run = threads => JSON.parse(execFileSync(process.execPath, [script, '-', '--state', state, '--out', out], { input: JSON.stringify(snap(threads)), encoding: 'utf8' }));
+  assert.equal(run([th('r', null, 'root', 'running', 9), th('a', 'r', 'a', 'running', 5)]).rows, 2);
+  const second = run([th('a', 'r', 'a', 'completed', 5)]);
+  assert.equal(second.rows, 2);
+  assert.equal(JSON.parse(await readFile(state, 'utf8')).threads.find(x => x.threadId === 'a').status, 'completed');
 });

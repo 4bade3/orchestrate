@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Renders one self-contained HTML card of an orchestrate team tree (L0 -> L1 -> L2).
-// Usage: node dashboard.mjs [snapshot.json|-] [--out file.html] [--standalone [--no-refresh]]
-// Snapshot: {"rootThreadId": "...", "now": <ms, optional>, "threads": [<t3_thread_list items>]}
+// Usage: node dashboard.mjs [snapshot.json|-] [--out file.html] [--state file.json] [--standalone [--no-refresh]]
+// --state merges this snapshot's threads into a saved file by threadId (later ticks send only new data).
+// Snapshot: {"rootThreadId", "title", "since": <request start, ISO or ms, optional>, "now": <ms, optional>, "threads": [<t3_thread_list items>]}
 // stdout: one JSON line {out,height,done,rows}; pass `height` to html_render.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -12,7 +13,7 @@ const FAILED = new Set(['failed', 'interrupted', 'rolled_back', 'cancelled']);
 export const ROW_H = 28;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-const ts = v => (typeof v === 'number' ? v : Date.parse(v));
+const ts = v => (typeof v === 'number' ? v : Date.parse(v)); // NaN when missing
 
 export function statusOf(t) {
   const s = String(t.status ?? '').toLowerCase();
@@ -23,16 +24,16 @@ export function statusOf(t) {
   return t.settled ? 'done' : 'waiting'; // idle
 }
 
-const SCORE_RE = /\s*[·|(\-–]*\s*\b(\d+(?:\.\d+)?)\s*\/\s*10\b\)?/;
+const SCORE_RE = /\s*(?:[·|]\s*|\(\s*)(\d+(?:\.\d+)?)\s*\/\s*10\s*\)?/;
 
 export function parseTitle(title = '') {
-  const round = /\bround\s*#?(\d+)/i.exec(title)?.[1] ?? /\br(\d+)\b/i.exec(title)?.[1];
+  const round = /\b(?:critic\s+)?round\s*#?(\d+)/i.exec(title)?.[1];
   const score = SCORE_RE.exec(title)?.[1];
   return { round: round ? Number(round) : null, score: score ? Number(score) : null };
 }
 
 export function shortModel(model = '') {
-  return String(model).replace(/^claude-/, '').replace(/^gpt-/, '').replace(/^(\d)/, '$1');
+  return String(model).replace(/^claude-/, '').replace(/^gpt-/, '');
 }
 
 function prChips(t) {
@@ -44,7 +45,9 @@ function prChips(t) {
   });
 }
 
-export function buildTree(threads, rootId) {
+export function buildTree(threads, rootId, since = null, now = Date.now()) {
+  const num = v => (Number.isFinite(ts(v)) ? ts(v) : now);
+  threads = threads.map(t => ({ ...t, createdAt: num(t.createdAt), updatedAt: num(t.updatedAt) }));
   const byParent = new Map();
   for (const t of threads) {
     const k = t.parentThreadId ?? '';
@@ -57,9 +60,10 @@ export function buildTree(threads, rootId) {
   const seen = new Set();
   const walk = (t, depth) => {
     if (seen.has(t.threadId)) return;
+    if (depth > 0 && since != null && t.createdAt < since) return;
     seen.add(t.threadId);
-    rows.push({ t, depth, status: statusOf(t), ...parseTitle(t.title), prs: prChips(t) });
-    const kids = (byParent.get(t.threadId) ?? []).sort((a, b) => ts(a.createdAt) - ts(b.createdAt));
+    rows.push({ t: depth === 0 && since != null ? { ...t, createdAt: since } : t, depth, status: statusOf(t), ...parseTitle(t.title), prs: prChips(t) });
+    const kids = (byParent.get(t.threadId) ?? []).sort((a, b) => a.createdAt - b.createdAt);
     for (const k of kids) walk(k, depth + 1);
   };
   walk(root, 0);
@@ -121,13 +125,45 @@ const STANDALONE_CSS = `
 body{background:var(--background);margin:0;padding:16px}
 `;
 
+const MAX_ROWS = 66; // html_render allows 2000px: 40 + rows * 28 + 16
+
+// Keep the card short: when a lead has more than 3 finished worker rows, show the
+// latest one plus a single "N done" row. Running, waiting and failed rows always show.
+export function fold(rows) {
+  const parentOf = new Map(rows.map(r => [r.t.threadId, r.t.parentThreadId]));
+  const groups = new Map();
+  for (const r of rows) if (r.depth >= 2 && r.status === 'done') {
+    const k = parentOf.get(r.t.threadId);
+    groups.set(k, [...(groups.get(k) ?? []), r]);
+  }
+  const hide = new Set();
+  const summaries = new Map();
+  for (const g of groups.values()) {
+    if (g.length <= 3) continue;
+    const gone = g.slice(0, -1);
+    gone.forEach(r => hide.add(r.t.threadId));
+    const best = Math.max(...gone.map(r => r.score ?? -1));
+    summaries.set(gone[0].t.threadId, { t: { threadId: `${gone[0].t.threadId}+`, title: `${gone.length} done`, createdAt: gone[0].t.createdAt, updatedAt: gone[0].t.updatedAt }, depth: gone[0].depth, status: 'done', round: null, score: best >= 0 ? best : null, prs: [], summary: true });
+  }
+  let out = [];
+  for (const r of rows) {
+    if (summaries.has(r.t.threadId)) out.push(summaries.get(r.t.threadId));
+    if (!hide.has(r.t.threadId)) out.push(r);
+  }
+  for (let i = 1; out.length > MAX_ROWS && i < out.length;) out[i].status === 'done' && out[i].depth > 0 ? out.splice(i, 1) : i++;
+  return out.slice(0, MAX_ROWS);
+}
+
 export function render(snapshot, { standalone = false, noRefresh = false } = {}) {
-  const now = snapshot.now ?? Date.now();
-  const rows = buildTree(snapshot.threads ?? [], snapshot.rootThreadId);
-  const sum = summarize(rows, now);
+  const now0 = Number.isFinite(+snapshot.now) ? +snapshot.now : Date.now();
+  const since = snapshot.since != null && Number.isFinite(ts(snapshot.since)) ? ts(snapshot.since) : null;
+  const now = now0;
+  const all = buildTree(snapshot.threads ?? [], snapshot.rootThreadId, since, now);
+  const sum = summarize(all, now);
+  const rows = fold(all);
   const el = (start, end, live) =>
     `<span class="e" data-s="${start}"${live ? ' data-live' : ''}>${fmt((live ? now : end) - start)}</span>`;
-  const body = rows.map(({ t, depth, status, round, score, prs }) => {
+  const body = rows.map(({ t, depth, status, round, score, prs, summary }) => {
     const start = ts(t.createdAt), live = status === 'running' || status === 'waiting';
     const shown = String(t.title ?? '').replace(SCORE_RE, '').trim();
     const rs = [round != null && !/round/i.test(t.title) ? `r${round}` : '', score != null ? `${score}/10` : ''].filter(Boolean).join(' · ');
@@ -137,7 +173,7 @@ export function render(snapshot, { standalone = false, noRefresh = false } = {})
       (rs ? `<span class="b s">${esc(rs)}</span>` : '') +
       prs.map(p => `<span class="b pr ${p.state}">${p.num ? '#' + esc(p.num) + ' ' : ''}${p.state}</span>`).join('') +
       (model ? `<span class="b mo">${esc(model)}</span>` : '') +
-      el(start, ts(t.updatedAt), live) + `</div>`;
+      (summary ? '<span class="e"></span>' : el(start, ts(t.updatedAt), live)) + `</div>`;
   }).join('');
   const cnt = (k, n) => n ? `<span class="c ${k}" title="${k}"><i class="d"></i><b>${n}</b></span>` : '';
   const allDone = sum.finished && !sum.failed;
@@ -154,7 +190,7 @@ export function render(snapshot, { standalone = false, noRefresh = false } = {})
   const script = final ? '' :
     `<script>(function(){var f=function(ms){var s=Math.max(0,Math.floor(ms/1e3)),h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h?h+"h "+String(m).padStart(2,"0")+"m":m?m+"m "+String(s%60).padStart(2,"0")+"s":s+"s"},o=Date.now()-${now};setInterval(function(){document.querySelectorAll("[data-live]").forEach(function(e){e.textContent=f(Date.now()-o-+e.dataset.s)})},1e3)})()</script>`;
   const html = `<!doctype html><html><head>${head}<title>${esc(snapshot.title ?? 'team')}</title><style>${CSS}${standalone ? STANDALONE_CSS : ''}</style></head><body><div class="od">${hd}${body}</div>${script}</body></html>`;
-  return { html, height: 32 + rows.length * ROW_H + 8, done: final, rows: rows.length };
+  return { html, height: Math.min(2000, 40 + rows.length * ROW_H + 16), done: final, rows: rows.length };
 }
 
 function main(argv) {
@@ -162,8 +198,21 @@ function main(argv) {
   const flag = n => argv.includes(`--${n}`);
   const oi = argv.indexOf('--out');
   const out = oi >= 0 ? argv[oi + 1] : null;
-  const input = args.filter(a => a !== out)[0] ?? '-';
+  const stateFile = argv.indexOf('--state') >= 0 ? argv[argv.indexOf('--state') + 1] : null;
+  const input = args.filter(a => a !== out && a !== stateFile)[0] ?? '-';
   const snap = JSON.parse(readFileSync(input === '-' ? 0 : input, 'utf8'));
+  const si = argv.indexOf('--state');
+  if (si >= 0) { // merge this tick's threads into the saved ones (by threadId); keeps last known values
+    const f = resolve(argv[si + 1]);
+    let old = [];
+    try { old = JSON.parse(readFileSync(f, 'utf8')).threads ?? []; } catch { /* first tick */ }
+    const m = new Map(old.map(t => [t.threadId, t]));
+    for (const t of snap.threads ?? []) m.set(t.threadId, t);
+    const since = Number.isFinite(ts(snap.since)) ? ts(snap.since) : null;
+    snap.threads = [...m.values()].filter(t => t.threadId === snap.rootThreadId || since == null || !(ts(t.createdAt) < since));
+    mkdirSync(dirname(f), { recursive: true });
+    writeFileSync(f, JSON.stringify(snap));
+  }
   const r = render(snap, { standalone: flag('standalone'), noRefresh: flag('no-refresh') });
   const dest = resolve(out ?? 'dashboard.html');
   mkdirSync(dirname(dest), { recursive: true });
