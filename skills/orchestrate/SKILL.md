@@ -153,5 +153,5 @@ redraws a single card of the whole tree (status, elapsed time, model,
 round and score, PRs) every 3 minutes and stops itself when every thread has
 finished. The thread never spawns or edits work. Launch prompt, tick prompt
 and the no-T3 fallback are in [dashboard.md](references/dashboard.md); the
-renderer is `scripts/dashboard.mjs`. Name critic threads "Critic round N" so
-rounds show up on the card.
+renderer is `scripts/dashboard.mjs`. Name critic threads "Critic round N" and
+retitle them "... · S/10" after each review so rounds and scores show up.

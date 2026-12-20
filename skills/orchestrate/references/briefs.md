@@ -39,6 +39,7 @@ Earlier rounds: <findings, builder responses, open objections>
 Score the work out of 10. Rank findings Critical (goal is broken),
 Important (a real problem users or callers will hit), or Minor.
 Mark each earlier finding `resolved` or `still open: <reason>`.
+Last step, if you can: rename your own thread to `Critic round <n> · <score>/10` (t3_thread_update).
 Reply:
 SCORE: <0-10>/10
 C1 [Critical|Important|Minor] <where> <issue>. Fix: <suggestion>
@@ -47,5 +48,6 @@ C1 [Critical|Important|Minor] <where> <issue>. Fix: <suggestion>
 ## Dashboard (from L0, once per request, Add-on C)
 
 Launch it with the prompt in [dashboard.md](dashboard.md) (title
-`<task> dashboard`, cheapest model, low effort). Name critic threads
-"Critic round <n>" so the card can show rounds.
+`<task> dashboard`, cheapest model, low effort). Fill ROOT, TASK, SINCE,
+SCRATCH and the skill path. Name critic threads "Critic round <n>" and retitle
+them with the score after each review.

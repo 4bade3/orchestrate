@@ -6,18 +6,35 @@ No prose. It is an opt-in polling exception.
 
 ## Cost choices
 
-- Cheapest quick-read row of [models.md](models.md), low effort.
-- Tick every 3 minutes (`180000` ms). Each tick is a fresh session, so no
-  history builds up. Timers on the card tick live between renders.
+- Cheapest quick-read row of the model table, low effort. Pass it to
+  `t3_thread_launch` as `modelSelection:{instanceId, model, options:{effort:"low"}}`;
+  otherwise the thread inherits your model.
+- Tick every 3 minutes (`180000` ms), fresh session each tick, so no history
+  builds up. Each tick reads one page (40 threads) of this project and keeps
+  state in a file, so it stays small.
 - It only reads thread metadata. It never spawns, edits or messages work.
 
-## L0: when to start it
+## L0: start it
 
-When you spawn the first L1 of a request, run once:
-`t3_thread_launch` with the launch prompt below (title
-`📊 <task> dashboard`). Fill `<ROOT>` with your own thread id and `<TASK>`
-with a short task name. Skip it when nothing is spawned. Do not start a
-second one for the same request.
+When you spawn the first L1 of a request, call `t3_thread_launch` once with the
+launch prompt below as `message` and title `📊 <task> dashboard`. Fill every
+placeholder, because the thread starts with no history:
+
+- `<ROOT>`: your own thread id
+- `<TASK>`: short task name
+- `<SINCE>`: ISO time now (only threads created after it are shown, so one
+  long L0 thread shows one card per request)
+- `<SCRATCH>`: a writable temp folder, the same every tick
+- `<skill-dir>`: the absolute path of the installed skill (replace it inside the prompt too)
+
+Skip it when nothing is spawned. Never start a second one per request. The card
+is final once L0 and all its descendants have finished: after you send your
+final report and your turn ends, the next tick draws "Done" and deletes the
+schedule.
+
+Name critic threads "Critic round <n>". After each review, retitle that thread
+to "Critic round <n> · <score>/10" with `t3_thread_update` (action `rename`);
+that is where the card reads the score.
 
 Without T3: after each spawn or finish, write the snapshot yourself and run
 `node <skill-dir>/scripts/dashboard.mjs snap.json --standalone --out <dir>/<slug>.html`
@@ -27,34 +44,35 @@ Without T3: after each spawn or finish, write the snapshot yourself and run
 
 ```
 You are the dashboard thread for team root <ROOT> ("<TASK>"). Level L2: never
-spawn, never edit or message other threads. No prose in any reply.
-Do now:
+spawn, never edit or message other threads. No prose in any reply. Do now:
 1. Run one tick (below).
-2. schedule_task({title:"dashboard:<ROOT>", schedule:{type:"interval",everyMs:180000},
-   bindToCurrentThread:true, freshSession:true, prompt:<the tick prompt, verbatim>}).
-3. Reply with nothing.
+2. SID = schedule_task({title:"dashboard:<ROOT>", schedule:{type:"interval",everyMs:180000},
+   bindToCurrentThread:true, freshSession:true, prompt:<the tick prompt, verbatim>}).scheduledTaskId
+3. schedule_task({scheduledTaskId:SID, prompt:<the tick prompt with <SID> replaced by SID>}).
+4. Reply with nothing.
 
 TICK PROMPT:
-Dashboard tick for root <ROOT> (task "<TASK>"). L2: never spawn or edit work.
-No prose. 1) t3_thread_list({includeSubagents:true, allProjects:true, limit:200});
-follow cursor until done. Keep root <ROOT> and every thread whose parentThreadId
-chain reaches it. 2) Write {"rootThreadId":"<ROOT>","title":"<TASK>","threads":[kept
-threads with threadId,parentThreadId,title,status,model,providerInstanceId,
-createdAt,updatedAt,pullRequests,settled]} to <SCRATCH>/dash-<ROOT>.json.
-3) Run: node <skill-dir>/scripts/dashboard.mjs <SCRATCH>/dash-<ROOT>.json --out <SCRATCH>/dash-<ROOT>.html
-(prints {out,height,done}). 4) html_render({path:<out>, height:<height>, title:"<TASK>"}).
-5) If done is true: list_scheduled_tasks, find the task titled "dashboard:<ROOT>",
-and call delete_scheduled_task on it (or schedule_task enabled:false). Reply with nothing.
+Dashboard tick. Root <ROOT>, task "<TASK>", since <SINCE>, schedule id <SID>.
+L2: never spawn or edit work. No prose, no schedule lookups.
+1) t3_thread_list({includeSubagents:true, limit:40}): first page only.
+2) Write <SCRATCH>/new-<ROOT>.json = {"rootThreadId":"<ROOT>","title":"<TASK>","since":"<SINCE>",
+"threads":[the root and every returned thread that has a parentThreadId, each with only
+threadId,parentThreadId,title,status,model,createdAt,updatedAt,pullRequests,settled]}.
+3) Run: node <skill-dir>/scripts/dashboard.mjs <SCRATCH>/new-<ROOT>.json
+--state <SCRATCH>/state-<ROOT>.json --out <SCRATCH>/dash-<ROOT>.html
+It prints {out,height,done}.
+4) html_render({path:<out>, height:<height>, title:"<TASK>"}).
+5) If done is true: delete_scheduled_task({scheduledTaskId:"<SID>"}). Reply with nothing.
 ```
 
-`<SCRATCH>` is any writable temp dir. The title lookup is how a tick finds its
-own schedule id. If the root is missing from the list, render nothing and stop
-the schedule.
+In the first-turn tick `<SID>` is still empty (step 5 cannot fire before
+step 3, and the first tick is never final). Older cards stay in the thread;
+only the newest one is current.
 
 ## Snapshot
 
-`dashboard.mjs` takes `{rootThreadId, title, now?, threads:[...]}` (the
-`t3_thread_list` fields). Round and score come from titles ("Critic round 6",
-"9/10"), so name L2 critics that way. Statuses: running/starting/queued ->
-running, waiting -> waiting, completed -> done, failed/interrupted/cancelled ->
-failed. The card is final when nothing runs or waits.
+`dashboard.mjs` takes `{rootThreadId, title, since?, now?, threads:[...]}`
+(the `t3_thread_list` fields). `--state` merges threads by id across ticks.
+Statuses: running/starting/queued -> running, waiting -> waiting, completed ->
+done, failed/interrupted/cancelled -> failed. A lead with more than 3 finished
+workers shows the latest plus one "N done" row. Height is capped at 2000 px.
