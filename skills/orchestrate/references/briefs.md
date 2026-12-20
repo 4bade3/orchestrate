@@ -43,3 +43,9 @@ Reply:
 SCORE: <0-10>/10
 C1 [Critical|Important|Minor] <where> <issue>. Fix: <suggestion>
 ```
+
+## Dashboard (from L0, once per request, Add-on C)
+
+Launch it with the prompt in [dashboard.md](dashboard.md) (title
+`<task> dashboard`, cheapest model, low effort). Name critic threads
+"Critic round <n>" so the card can show rounds.
