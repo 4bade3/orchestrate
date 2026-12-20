@@ -119,8 +119,26 @@ The host supports direct spawns only.
   [skill](skills/orchestrate/SKILL.md#add-on-b-t3-code-delegation).
   Use both add-ons if you want T3 to carry out usage-based provider choices.
 
+- **C · Live dashboard.** With Add-on B, ask for the dashboard. L0 starts a
+  cheap thread that shows one picture of the team tree and refreshes it every
+  3 minutes. See [Live dashboard](#live-dashboard).
+
 Edit the [model table](skills/orchestrate/references/models.md) to match
 your available models. Add any models you want the skill to rule out.
+
+## Live dashboard
+
+Add-on C shows the whole team (L0, L1s, L2s) as one card: status dot,
+elapsed time, model, review round and score, and PRs. The thread holds only
+the latest picture and stops itself when everything is done. It uses the
+cheapest model and a fresh session per 3-minute tick, so the cost stays low.
+
+![Sample dashboard card](docs/dashboard-sample.png)
+
+[Open the live sample](docs/dashboard-sample.html). Without T3, run
+`node skills/orchestrate/scripts/dashboard.mjs snapshot.json --standalone --out card.html`
+and open the file; it refreshes every 30 seconds. Details:
+[dashboard.md](skills/orchestrate/references/dashboard.md).
 
 ## When to use it
 
@@ -155,7 +173,7 @@ skills/orchestrate/
 ├── SKILL.md              # Workflow and optional add-ons
 ├── agents/openai.yaml    # Codex display metadata
 ├── references/           # Brief templates and editable model defaults
-└── scripts/              # Offline usage gate, tests, and setup guide
+└── scripts/              # Usage gate, dashboard renderer, tests, and setup guide
 .claude-plugin/           # Claude Code plugin and marketplace manifests
 scripts/                  # Skill validator and tests
 docs/research.md          # Sourced notes on skill repo layouts and registration

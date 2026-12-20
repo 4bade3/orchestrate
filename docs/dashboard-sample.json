@@ -1,0 +1,161 @@
+{
+ "rootThreadId": "l0",
+ "now": 1797847200000,
+ "title": "Ship rate limiting",
+ "threads": [
+  {
+   "threadId": "l0",
+   "parentThreadId": null,
+   "title": "Ship rate limiting",
+   "status": "running",
+   "providerInstanceId": "claudeAgent",
+   "model": "claude-opus-5-5",
+   "createdAt": "2026-12-21T09:14:00Z",
+   "updatedAt": "2026-12-21T09:59:54Z",
+   "pullRequests": [],
+   "settled": false
+  },
+  {
+   "threadId": "a",
+   "parentThreadId": "l0",
+   "title": "API: limiter middleware",
+   "status": "running",
+   "providerInstanceId": "claudeAgent",
+   "model": "claude-sonnet-5-5",
+   "createdAt": "2026-12-21T09:19:00Z",
+   "updatedAt": "2026-12-21T09:59:54Z",
+   "pullRequests": [],
+   "settled": false
+  },
+  {
+   "threadId": "a1",
+   "parentThreadId": "a",
+   "title": "Builder: middleware",
+   "status": "completed",
+   "providerInstanceId": "codex",
+   "model": "gpt-6.2-sol",
+   "createdAt": "2026-12-21T09:20:00Z",
+   "updatedAt": "2026-12-21T09:32:00Z",
+   "pullRequests": [],
+   "settled": true
+  },
+  {
+   "threadId": "a2",
+   "parentThreadId": "a",
+   "title": "Critic round 1 \u00b7 7/10",
+   "status": "completed",
+   "providerInstanceId": "claudeAgent",
+   "model": "claude-opus-5-5",
+   "createdAt": "2026-12-21T09:33:00Z",
+   "updatedAt": "2026-12-21T09:39:00Z",
+   "pullRequests": [],
+   "settled": true
+  },
+  {
+   "threadId": "a3",
+   "parentThreadId": "a",
+   "title": "Builder: fixes",
+   "status": "completed",
+   "providerInstanceId": "codex",
+   "model": "gpt-6.2-sol",
+   "createdAt": "2026-12-21T09:40:00Z",
+   "updatedAt": "2026-12-21T09:48:00Z",
+   "pullRequests": [],
+   "settled": true
+  },
+  {
+   "threadId": "a4",
+   "parentThreadId": "a",
+   "title": "Critic round 2 \u00b7 9/10",
+   "status": "running",
+   "providerInstanceId": "claudeAgent",
+   "model": "claude-opus-5-5",
+   "createdAt": "2026-12-21T09:49:00Z",
+   "updatedAt": "2026-12-21T09:59:54Z",
+   "pullRequests": [],
+   "settled": false
+  },
+  {
+   "threadId": "b",
+   "parentThreadId": "l0",
+   "title": "Docs and README",
+   "status": "running",
+   "providerInstanceId": "codex",
+   "model": "gpt-6.1-terra",
+   "createdAt": "2026-12-21T09:30:00Z",
+   "updatedAt": "2026-12-21T09:59:54Z",
+   "pullRequests": [],
+   "settled": false
+  },
+  {
+   "threadId": "b1",
+   "parentThreadId": "b",
+   "title": "Builder: README",
+   "status": "completed",
+   "providerInstanceId": "claudeAgent",
+   "model": "claude-opus-5-5",
+   "createdAt": "2026-12-21T09:31:00Z",
+   "updatedAt": "2026-12-21T09:40:00Z",
+   "pullRequests": [],
+   "settled": true
+  },
+  {
+   "threadId": "b2",
+   "parentThreadId": "b",
+   "title": "Critic round 1",
+   "status": "waiting",
+   "providerInstanceId": "codex",
+   "model": "gpt-6.2-sol",
+   "createdAt": "2026-12-21T09:42:00Z",
+   "updatedAt": "2026-12-21T09:59:54Z",
+   "pullRequests": [],
+   "settled": false
+  },
+  {
+   "threadId": "c",
+   "parentThreadId": "l0",
+   "title": "Config and CI",
+   "status": "completed",
+   "providerInstanceId": "codex",
+   "model": "gpt-6.1-terra",
+   "createdAt": "2026-12-21T09:16:00Z",
+   "updatedAt": "2026-12-21T09:41:00Z",
+   "pullRequests": [
+    {
+     "number": 12,
+     "state": "merged"
+    }
+   ],
+   "settled": true
+  },
+  {
+   "threadId": "c1",
+   "parentThreadId": "c",
+   "title": "Builder: CI job",
+   "status": "failed",
+   "providerInstanceId": "codex",
+   "model": "gpt-6.2-sol",
+   "createdAt": "2026-12-21T09:20:00Z",
+   "updatedAt": "2026-12-21T09:26:00Z",
+   "pullRequests": [],
+   "settled": true
+  },
+  {
+   "threadId": "c2",
+   "parentThreadId": "c",
+   "title": "Builder: CI retry",
+   "status": "completed",
+   "providerInstanceId": "codex",
+   "model": "gpt-6.2-sol",
+   "createdAt": "2026-12-21T09:27:00Z",
+   "updatedAt": "2026-12-21T09:37:00Z",
+   "pullRequests": [
+    {
+     "number": 14,
+     "state": "open"
+    }
+   ],
+   "settled": true
+  }
+ ]
+}
