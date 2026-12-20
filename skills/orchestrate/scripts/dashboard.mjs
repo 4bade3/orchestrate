@@ -17,6 +17,8 @@ const ts = v => (typeof v === 'number' ? v : Date.parse(v)); // NaN when missing
 
 export function statusOf(t) {
   const s = String(t.status ?? '').toLowerCase();
+  // a lead that ended its turn but still waits on children is not finished
+  if (s === 'completed' && (t.pendingBackgroundTasks > 0 || t.blockedOnThreadWait)) return 'waiting';
   if (RUNNING.has(s)) return 'running';
   if (s === 'waiting') return 'waiting';
   if (FAILED.has(s)) return 'failed';
@@ -37,18 +39,27 @@ export function shortModel(model = '') {
 }
 
 function prChips(t) {
-  return (t.pullRequests ?? []).map(p => {
+  let list = t.pullRequests ?? [];
+  if (!list.length && t.linkedPullRequest) list = [t.linkedPullRequest];
+  if (list.length) return list.map(p => {
     const raw = String(p.state ?? p.status ?? '').toLowerCase();
     const state = raw.includes('merge') ? 'merged' : raw.includes('clos') ? 'closed' : 'open';
     const num = p.number ?? /(\d+)\/?$/.exec(p.url ?? '')?.[1] ?? '';
     return { key: p.url ?? `${p.repo ?? ''}#${num}`, num, state };
   });
+  // some list rows carry only counts: open ones, and the rest as finished
+  const open = Number(t.openPullRequestCount) || 0, rest = (Number(t.pullRequestCount) || 0) - open;
+  return [
+    ...(open > 0 ? [{ key: `${t.threadId}:open`, num: '', state: 'open', n: open }] : []),
+    ...(rest > 0 ? [{ key: `${t.threadId}:merged`, num: '', state: 'merged', n: rest }] : []),
+  ];
 }
 
 export function buildTree(threads, rootId, since = null, now = Date.now()) {
   const num = v => (Number.isFinite(ts(v)) ? ts(v) : now);
   threads = threads.map(t => ({ ...t, createdAt: num(t.createdAt), updatedAt: num(t.updatedAt) }));
   const byParent = new Map();
+  threads = threads.filter(t => t.threadId === rootId || !String(t.title ?? '').startsWith('📊')); // never count the dashboard itself
   for (const t of threads) {
     const k = t.parentThreadId ?? '';
     if (!byParent.has(k)) byParent.set(k, []);
@@ -73,14 +84,14 @@ export function buildTree(threads, rootId, since = null, now = Date.now()) {
 export function summarize(rows, now) {
   const n = s => rows.filter(r => r.status === s).length;
   const prs = new Map();
-  for (const r of rows) for (const p of r.prs) prs.set(p.key, p.state);
+  for (const r of rows) for (const p of r.prs) prs.set(p.key, [p.state, p.n ?? 1]);
   const start = Math.min(...rows.map(r => ts(r.t.createdAt)));
   const active = rows.some(r => r.status === 'running' || r.status === 'waiting');
   const end = active ? now : Math.max(...rows.map(r => ts(r.t.updatedAt)));
   return {
     running: n('running'), waiting: n('waiting'), done: n('done'), failed: n('failed'),
-    prOpen: [...prs.values()].filter(s => s === 'open').length,
-    prMerged: [...prs.values()].filter(s => s === 'merged').length,
+    prOpen: [...prs.values()].reduce((a, [s, n]) => a + (s === 'open' ? n : 0), 0),
+    prMerged: [...prs.values()].reduce((a, [s, n]) => a + (s === 'merged' ? n : 0), 0),
     start, end, finished: !active,
   };
 }
@@ -151,18 +162,24 @@ export function fold(rows) {
     if (!hide.has(r.t.threadId)) out.push(r);
   }
   for (let i = 1; out.length > MAX_ROWS && i < out.length;) out[i].status === 'done' && out[i].depth > 0 ? out.splice(i, 1) : i++;
-  return out.slice(0, MAX_ROWS);
+  if (out.length > MAX_ROWS) {
+    const more = out.length - (MAX_ROWS - 1);
+    out = [...out.slice(0, MAX_ROWS - 1), { t: { threadId: '+more', title: `+${more} more`, createdAt: 0, updatedAt: 0 }, depth: 1, status: 'done', round: null, score: null, prs: [], summary: true }];
+  }
+  return out;
 }
 
 export function render(snapshot, { standalone = false, noRefresh = false } = {}) {
-  const now0 = Number.isFinite(+snapshot.now) ? +snapshot.now : Date.now();
-  const since = snapshot.since != null && Number.isFinite(ts(snapshot.since)) ? ts(snapshot.since) : null;
+  const n0 = typeof snapshot.now === 'string' && Number.isNaN(+snapshot.now) ? Date.parse(snapshot.now) : +snapshot.now;
+  const now0 = Number.isFinite(n0) ? n0 : Date.now();
+  const since = snapshot.since != null ? ts(snapshot.since) : null;
+  if (since != null && !Number.isFinite(since)) throw new Error(`since is not a time: ${snapshot.since}`);
   const now = now0;
   const all = buildTree(snapshot.threads ?? [], snapshot.rootThreadId, since, now);
   const sum = summarize(all, now);
   const rows = fold(all);
   const el = (start, end, live) =>
-    `<span class="e" data-s="${start}"${live ? ' data-live' : ''}>${fmt((live ? now : end) - start)}</span>`;
+    `<span class="e" data-s="${start}"${live && standalone ? ' data-live' : ''}>${fmt((live ? now : end) - start)}</span>`;
   const body = rows.map(({ t, depth, status, round, score, prs, summary }) => {
     const start = ts(t.createdAt), live = status === 'running' || status === 'waiting';
     const shown = String(t.title ?? '').replace(SCORE_RE, '').trim();
@@ -171,7 +188,7 @@ export function render(snapshot, { standalone = false, noRefresh = false } = {})
     return `<div class="r ${status} l${Math.min(depth, 2)}" title="${esc(t.title)} (${status})">` +
       `<span class="tr">${'<i></i>'.repeat(depth)}</span><span class="d"></span><span class="t">${esc(shown)}</span>` +
       (rs ? `<span class="b s">${esc(rs)}</span>` : '') +
-      prs.map(p => `<span class="b pr ${p.state}">${p.num ? '#' + esc(p.num) + ' ' : ''}${p.state}</span>`).join('') +
+      prs.map(p => `<span class="b pr ${p.state}">${p.n ? esc(p.n) + ' ' : p.num ? '#' + esc(p.num) + ' ' : ''}${p.state}</span>`).join('') +
       (model ? `<span class="b mo">${esc(model)}</span>` : '') +
       (summary ? '<span class="e"></span>' : el(start, ts(t.updatedAt), live)) + `</div>`;
   }).join('');
@@ -183,11 +200,11 @@ export function render(snapshot, { standalone = false, noRefresh = false } = {})
     `<span class="sp"></span>` +
     (sum.prOpen ? `<span class="b pr">${sum.prOpen} open</span>` : '') +
     (sum.prMerged ? `<span class="b pr merged">${sum.prMerged} merged</span>` : '') +
-    `<span class="e" style="width:auto" data-s="${sum.start}"${sum.finished ? '' : ' data-live'}>${fmt(sum.end - sum.start)}</span></div>`;
+    `<span class="e" style="width:auto" data-s="${sum.start}"${sum.finished || !standalone ? '' : ' data-live'}>${fmt(sum.end - sum.start)}</span></div>`;
   const final = sum.finished;
   const head = (standalone && !final && !noRefresh ? '<meta http-equiv="refresh" content="30">' : '') +
     '<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">';
-  const script = final ? '' :
+  const script = final || !standalone ? '' :
     `<script>(function(){var f=function(ms){var s=Math.max(0,Math.floor(ms/1e3)),h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h?h+"h "+String(m).padStart(2,"0")+"m":m?m+"m "+String(s%60).padStart(2,"0")+"s":s+"s"},o=Date.now()-${now};setInterval(function(){document.querySelectorAll("[data-live]").forEach(function(e){e.textContent=f(Date.now()-o-+e.dataset.s)})},1e3)})()</script>`;
   const html = `<!doctype html><html><head>${head}<title>${esc(snapshot.title ?? 'team')}</title><style>${CSS}${standalone ? STANDALONE_CSS : ''}</style></head><body><div class="od">${hd}${body}</div>${script}</body></html>`;
   return { html, height: Math.min(2000, 40 + rows.length * ROW_H + 16), done: final, rows: rows.length };
@@ -198,26 +215,39 @@ function main(argv) {
   const flag = n => argv.includes(`--${n}`);
   const oi = argv.indexOf('--out');
   const out = oi >= 0 ? argv[oi + 1] : null;
+  if (oi >= 0 && (!out || out.startsWith('--'))) throw new Error('--out needs a file path');
   const stateFile = argv.indexOf('--state') >= 0 ? argv[argv.indexOf('--state') + 1] : null;
   const input = args.filter(a => a !== out && a !== stateFile)[0] ?? '-';
   const snap = JSON.parse(readFileSync(input === '-' ? 0 : input, 'utf8'));
+  let stateTarget = null;
   const si = argv.indexOf('--state');
   if (si >= 0) { // merge this tick's threads into the saved ones (by threadId); keeps last known values
     const f = resolve(argv[si + 1]);
-    let old = [];
-    try { old = JSON.parse(readFileSync(f, 'utf8')).threads ?? []; } catch { /* first tick */ }
-    const m = new Map(old.map(t => [t.threadId, t]));
+    let prevState = {};
+    try { prevState = JSON.parse(readFileSync(f, 'utf8')); } catch { /* first tick */ }
+    const m = new Map((prevState.threads ?? []).map(t => [t.threadId, t]));
     for (const t of snap.threads ?? []) m.set(t.threadId, t);
     const since = Number.isFinite(ts(snap.since)) ? ts(snap.since) : null;
-    snap.threads = [...m.values()].filter(t => t.threadId === snap.rootThreadId || since == null || !(ts(t.createdAt) < since));
-    mkdirSync(dirname(f), { recursive: true });
-    writeFileSync(f, JSON.stringify(snap));
+    const live = [...m.values()].filter(t => t.threadId === snap.rootThreadId || since == null || !(ts(t.createdAt) < since));
+    const keep = new Set([snap.rootThreadId]);
+    for (let grew = true; grew;) { grew = false; for (const t of live) if (!keep.has(t.threadId) && keep.has(t.parentThreadId)) { keep.add(t.threadId); grew = true; } }
+    snap.threads = live.filter(t => keep.has(t.threadId));
+    snap.finishedTicks = Number(prevState.finishedTicks) || 0;
+    stateTarget = f;
   }
   const r = render(snap, { standalone: flag('standalone'), noRefresh: flag('no-refresh') });
+  // stop only after two finished ticks in a row, so a lead that is between turns cannot end the card early
+  let confirmed = r.done;
+  if (stateTarget) {
+    snap.finishedTicks = r.done ? (snap.finishedTicks ?? 0) + 1 : 0;
+    confirmed = snap.finishedTicks >= 2;
+    mkdirSync(dirname(stateTarget), { recursive: true });
+    writeFileSync(stateTarget, JSON.stringify(snap));
+  }
   const dest = resolve(out ?? 'dashboard.html');
   mkdirSync(dirname(dest), { recursive: true });
   writeFileSync(dest, r.html);
-  console.log(JSON.stringify({ out: dest, height: r.height, done: r.done, rows: r.rows }));
+  console.log(JSON.stringify({ out: dest, height: r.height, done: confirmed, rows: r.rows }));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

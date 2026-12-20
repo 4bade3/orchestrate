@@ -76,8 +76,10 @@ test('render: running card has live timers, fixed row height and theme variables
   assert.equal(r.done, false);
   assert.equal(r.rows, 2);
   assert.equal(r.height, 40 + 2 * ROW_H + 16);
-  assert.match(r.html, /data-live/);
-  assert.match(r.html, /<script>/);
+  assert.doesNotMatch(r.html, /data-live|<script>/); // T3 cards are static: older cards must not keep counting
+  const solo = render(snap([th('r', null, 'root', 'running', 30)]), { standalone: true });
+  assert.match(solo.html, /data-live/);
+  assert.match(solo.html, /<script>/);
   assert.match(r.html, /var\(--info\)/);
   assert.match(r.html, /9\/10/);
   assert.match(r.html, /Root &lt;task&gt;/);
@@ -180,4 +182,54 @@ test('cli --state merges ticks by threadId', async t => {
   const second = run([th('a', 'r', 'a', 'completed', 5)]);
   assert.equal(second.rows, 2);
   assert.equal(JSON.parse(await readFile(state, 'utf8')).threads.find(x => x.threadId === 'a').status, 'completed');
+});
+
+test('PR counts show when the list row has no PR array', () => {
+  const r = render(snap([th('r', null, 'root', 'running', 9, { pullRequests: [], pullRequestCount: 3, openPullRequestCount: 1 })]));
+  assert.match(r.html, /1 open/);
+  assert.match(r.html, /2 merged/);
+  const l = render(snap([th('r', null, 'root', 'running', 9, { linkedPullRequest: { number: 5, state: 'merged' } })]));
+  assert.match(l.html, /#5 merged/);
+});
+
+test('a completed lead with pending work is waiting, not done', () => {
+  assert.equal(statusOf({ status: 'completed', pendingBackgroundTasks: 1 }), 'waiting');
+  assert.equal(statusOf({ status: 'completed', blockedOnThreadWait: true }), 'waiting');
+  assert.equal(render(snap([th('r', null, 'root', 'completed', 9, { pendingBackgroundTasks: 2 })])).done, false);
+});
+
+test('the dashboard thread is not part of the tree', () => {
+  const r = render(snap([th('r', null, 'root', 'completed', 9), th('d', 'r', '📊 task dashboard', 'running', 8)]));
+  assert.equal(r.rows, 1);
+  assert.equal(r.done, true);
+});
+
+test('overflow shows a +N more row', () => {
+  const threads = [th('r', null, 'root', 'running', 900)];
+  for (let i = 0; i < 90; i++) threads.push(th(`a${i}`, 'r', `lead ${i}`, 'running', 800 - i));
+  const r = render(snap(threads));
+  assert.equal(r.rows, 66);
+  assert.match(r.html, /\+26 more/);
+});
+
+test('cli: done needs two finished ticks; stale threads are pruned', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'dash-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const state = join(dir, 'state.json'), out = join(dir, 'o.html');
+  const run = threads => JSON.parse(execFileSync(process.execPath, [script, '-', '--state', state, '--out', out], { input: JSON.stringify(snap(threads, { since: at(60) })), encoding: 'utf8' }));
+  const fin = [th('r', null, 'root', 'completed', 30), th('a', 'r', 'a', 'completed', 20), th('other', 'zzz', 'other team', 'running', 10), th('old', 'r', 'old', 'running', 90)];
+  assert.equal(run(fin).done, false);
+  assert.equal(run(fin).done, true);
+  assert.deepEqual(JSON.parse(await readFile(state, 'utf8')).threads.map(x => x.threadId).sort(), ['a', 'r']);
+  assert.equal(run([th('r', null, 'root', 'running', 30)]).done, false);
+  assert.equal(JSON.parse(await readFile(state, 'utf8')).finishedTicks, 0);
+});
+
+test('cli rejects a bad since and a missing --out value', () => {
+  const bad = spawnSync(process.execPath, [script, '-', '--out', '/tmp/x-unused.html'], { input: JSON.stringify(snap([th('r', null, 'r', 'running', 1)], { since: '<SINCE>' })), encoding: 'utf8' });
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /since is not a time/);
+  const noOut = spawnSync(process.execPath, [script, '-', '--out'], { input: '{}', encoding: 'utf8' });
+  assert.equal(noOut.status, 1);
+  assert.match(noOut.stderr, /--out needs/);
 });
