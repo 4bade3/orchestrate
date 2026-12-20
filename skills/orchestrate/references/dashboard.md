@@ -51,7 +51,7 @@ spawn, never edit or message other threads. No prose in any reply. Do now:
 2. SID = schedule_task({title:"dashboard:<ROOT>", schedule:{type:"interval",everyMs:180000},
    bindToCurrentThread:true, freshSession:true, prompt:<the tick prompt, verbatim>}).scheduledTaskId
 3. schedule_task({scheduledTaskId:SID, prompt:<the tick prompt with <SID> replaced by SID>}).
-4. Reply with nothing.
+4. Final reply: exactly `·` (one dot, no words).
 
 TICK PROMPT:
 Dashboard tick. Root <ROOT>, task "<TASK>", since <SINCE>, schedule id <SID>.
@@ -66,7 +66,8 @@ blockedOnThreadWait]}. Copy ids exactly.
 --state <SCRATCH>/state-<ROOT>.json --out <SCRATCH>/dash-<ROOT>.html
 It prints {out,height,done}; done is true only after two finished ticks in a row.
 4) html_render({path:<out>, height:<height>, title:"<TASK>"}).
-5) If done is true: delete_scheduled_task({scheduledTaskId:"<SID>"}). Reply with nothing.
+5) If done is true: delete_scheduled_task({scheduledTaskId:"<SID>"}).
+   Final reply: exactly `·` (one dot, no words, no summary).
 ```
 
 In the first-turn tick `<SID>` is still empty (step 5 cannot fire before
