@@ -130,7 +130,7 @@ your available models. Add any models you want the skill to rule out.
 
 Add-on C shows the whole team (L0, L1s, L2s) as one card: status dot,
 elapsed time, model, review round and score, and PRs. The thread holds only
-the latest picture and stops itself when everything is done. It uses the
+one card per tick (the last one is current) and stops itself when everything is done. It uses the
 cheapest model and a fresh session per 3-minute tick, so the cost stays low.
 
 ![Sample dashboard card](docs/dashboard-sample.png)

@@ -56,18 +56,20 @@ Dashboard tick. Root <ROOT>, task "<TASK>", since <SINCE>, schedule id <SID>.
 L2: never spawn or edit work. No prose, no schedule lookups.
 1) t3_thread_list({includeSubagents:true, limit:40}): first page only.
 2) Write <SCRATCH>/new-<ROOT>.json = {"rootThreadId":"<ROOT>","title":"<TASK>","since":"<SINCE>",
-"threads":[the root and every returned thread that has a parentThreadId, each with only
-threadId,parentThreadId,title,status,model,createdAt,updatedAt,pullRequests,settled]}.
+"threads":[the root and every returned thread that has a parentThreadId and createdAt >= <SINCE>,
+each with only threadId,parentThreadId,title,status,model,createdAt,updatedAt,pullRequests,
+linkedPullRequest,pullRequestCount,openPullRequestCount,settled,pendingBackgroundTasks,
+blockedOnThreadWait]}. Copy ids exactly.
 3) Run: node <skill-dir>/scripts/dashboard.mjs <SCRATCH>/new-<ROOT>.json
 --state <SCRATCH>/state-<ROOT>.json --out <SCRATCH>/dash-<ROOT>.html
-It prints {out,height,done}.
+It prints {out,height,done}; done is true only after two finished ticks in a row.
 4) html_render({path:<out>, height:<height>, title:"<TASK>"}).
 5) If done is true: delete_scheduled_task({scheduledTaskId:"<SID>"}). Reply with nothing.
 ```
 
 In the first-turn tick `<SID>` is still empty (step 5 cannot fire before
-step 3, and the first tick is never final). Older cards stay in the thread;
-only the newest one is current.
+step 3, and the first tick is never final). Each tick adds a new card with static times; the
+last card is the current one.
 
 ## Snapshot
 
