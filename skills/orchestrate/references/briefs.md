@@ -48,6 +48,6 @@ C1 [Critical|Important|Minor] <where> <issue>. Fix: <suggestion>
 ## Dashboard (from L0, once per request, Add-on C)
 
 Launch it with the prompt in [dashboard.md](dashboard.md) (title
-`<task> dashboard`, cheapest model, low effort). Fill ROOT, TASK, SINCE,
-SCRATCH and the skill path. Name critic threads "Critic round <n>" and retitle
+`📊 <task> dashboard`, cheapest model, low effort). Fill ROOT, TASK, SINCE,
+SCRATCH and the skill path; capture SINCE before the first spawn. Name critic threads "Critic round <n>" and retitle
 them with the score after each review.

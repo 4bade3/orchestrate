@@ -18,7 +18,8 @@ const ts = v => (typeof v === 'number' ? v : Date.parse(v)); // NaN when missing
 export function statusOf(t) {
   const s = String(t.status ?? '').toLowerCase();
   // a lead that ended its turn but still waits on children is not finished
-  if (s === 'completed' && (t.pendingBackgroundTasks > 0 || t.blockedOnThreadWait)) return 'waiting';
+  const p = t.pendingBackgroundTasks;
+  if (s === 'completed' && ((Array.isArray(p) ? p.length : Number(p) || 0) > 0 || t.blockedOnThreadWait)) return 'waiting';
   if (RUNNING.has(s)) return 'running';
   if (s === 'waiting') return 'waiting';
   if (FAILED.has(s)) return 'failed';
@@ -51,7 +52,7 @@ function prChips(t) {
   const open = Number(t.openPullRequestCount) || 0, rest = (Number(t.pullRequestCount) || 0) - open;
   return [
     ...(open > 0 ? [{ key: `${t.threadId}:open`, num: '', state: 'open', n: open }] : []),
-    ...(rest > 0 ? [{ key: `${t.threadId}:merged`, num: '', state: 'merged', n: rest }] : []),
+    ...(rest > 0 ? [{ key: `${t.threadId}:merged`, num: '', state: 'merged', lbl: 'done', n: rest }] : []),
   ];
 }
 
@@ -188,7 +189,7 @@ export function render(snapshot, { standalone = false, noRefresh = false } = {})
     return `<div class="r ${status} l${Math.min(depth, 2)}" title="${esc(t.title)} (${status})">` +
       `<span class="tr">${'<i></i>'.repeat(depth)}</span><span class="d"></span><span class="t">${esc(shown)}</span>` +
       (rs ? `<span class="b s">${esc(rs)}</span>` : '') +
-      prs.map(p => `<span class="b pr ${p.state}">${p.n ? esc(p.n) + ' ' : p.num ? '#' + esc(p.num) + ' ' : ''}${p.state}</span>`).join('') +
+      prs.map(p => `<span class="b pr ${p.state}">${p.n ? esc(p.n) + ' ' : p.num ? '#' + esc(p.num) + ' ' : ''}${p.lbl ?? p.state}</span>`).join('') +
       (model ? `<span class="b mo">${esc(model)}</span>` : '') +
       (summary ? '<span class="e"></span>' : el(start, ts(t.updatedAt), live)) + `</div>`;
   }).join('');
@@ -221,6 +222,7 @@ function main(argv) {
   const snap = JSON.parse(readFileSync(input === '-' ? 0 : input, 'utf8'));
   let stateTarget = null;
   const si = argv.indexOf('--state');
+  if (si >= 0 && (!argv[si + 1] || argv[si + 1].startsWith('--'))) throw new Error('--state needs a file path');
   if (si >= 0) { // merge this tick's threads into the saved ones (by threadId); keeps last known values
     const f = resolve(argv[si + 1]);
     let prevState = {};
@@ -232,7 +234,8 @@ function main(argv) {
     const keep = new Set([snap.rootThreadId]);
     for (let grew = true; grew;) { grew = false; for (const t of live) if (!keep.has(t.threadId) && keep.has(t.parentThreadId)) { keep.add(t.threadId); grew = true; } }
     snap.threads = live.filter(t => keep.has(t.threadId));
-    snap.finishedTicks = Number(prevState.finishedTicks) || 0;
+    // a new request (different since) starts its own done count
+    snap.finishedTicks = prevState.since === snap.since ? Number(prevState.finishedTicks) || 0 : 0;
     stateTarget = f;
   }
   const r = render(snap, { standalone: flag('standalone'), noRefresh: flag('no-refresh') });

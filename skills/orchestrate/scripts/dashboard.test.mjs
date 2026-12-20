@@ -187,15 +187,15 @@ test('cli --state merges ticks by threadId', async t => {
 test('PR counts show when the list row has no PR array', () => {
   const r = render(snap([th('r', null, 'root', 'running', 9, { pullRequests: [], pullRequestCount: 3, openPullRequestCount: 1 })]));
   assert.match(r.html, /1 open/);
-  assert.match(r.html, /2 merged/);
+  assert.match(r.html, /2 done/);
   const l = render(snap([th('r', null, 'root', 'running', 9, { linkedPullRequest: { number: 5, state: 'merged' } })]));
   assert.match(l.html, /#5 merged/);
 });
 
 test('a completed lead with pending work is waiting, not done', () => {
-  assert.equal(statusOf({ status: 'completed', pendingBackgroundTasks: 1 }), 'waiting');
+  assert.equal(statusOf({ status: 'completed', pendingBackgroundTasks: [{ taskId: 't1' }] }), 'waiting');
   assert.equal(statusOf({ status: 'completed', blockedOnThreadWait: true }), 'waiting');
-  assert.equal(render(snap([th('r', null, 'root', 'completed', 9, { pendingBackgroundTasks: 2 })])).done, false);
+  assert.equal(render(snap([th('r', null, 'root', 'completed', 9, { pendingBackgroundTasks: [{ taskId: 'a' }, { taskId: 'b' }] })])).done, false);
 });
 
 test('the dashboard thread is not part of the tree', () => {
@@ -232,4 +232,20 @@ test('cli rejects a bad since and a missing --out value', () => {
   const noOut = spawnSync(process.execPath, [script, '-', '--out'], { input: '{}', encoding: 'utf8' });
   assert.equal(noOut.status, 1);
   assert.match(noOut.stderr, /--out needs/);
+});
+
+test('an L1 spawned just before since is lost, so docs say to capture since first', () => {
+  const r = render(snap([th('r', null, 'root', 'running', 10), th('a', 'r', 'lead', 'running', 10.01)], { since: at(10) }));
+  assert.equal(r.rows, 1); // documents the behavior: SINCE must be captured before the first spawn
+});
+
+test('cli: a new request resets the done count; --state needs a value', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'dash-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const state = join(dir, 's.json'), out = join(dir, 'o.html');
+  const run = (threads, since) => JSON.parse(execFileSync(process.execPath, [script, '-', '--state', state, '--out', out], { input: JSON.stringify(snap(threads, { since })), encoding: 'utf8' }));
+  const fin = [th('r', null, 'root', 'completed', 30)];
+  run(fin, at(60)); assert.equal(run(fin, at(60)).done, true);
+  assert.equal(run(fin, at(5)).done, false);
+  assert.equal(spawnSync(process.execPath, [script, '-', '--state'], { input: '{}', encoding: 'utf8' }).status, 1);
 });

@@ -16,14 +16,16 @@ No prose. It is an opt-in polling exception.
 
 ## L0: start it
 
-When you spawn the first L1 of a request, call `t3_thread_launch` once with the
+Capture SINCE, then launch the dashboard just before you spawn the first L1 of
+a request: call `t3_thread_launch` once with the
 launch prompt below as `message` and title `📊 <task> dashboard`. Fill every
 placeholder, because the thread starts with no history:
 
 - `<ROOT>`: your own thread id
 - `<TASK>`: short task name
-- `<SINCE>`: ISO time now (only threads created after it are shown, so one
-  long L0 thread shows one card per request)
+- `<SINCE>`: ISO time of the user's request, captured BEFORE your first spawn
+  (only threads created after it are shown, so one long L0 thread shows one
+  card per request; a later SINCE would hide the first L1)
 - `<SCRATCH>`: a writable temp folder, the same every tick
 - `<skill-dir>`: the absolute path of the installed skill (replace it inside the prompt too)
 
