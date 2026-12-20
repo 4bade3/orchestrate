@@ -1,0 +1,4 @@
+interface:
+  display_name: "Orchestrate"
+  short_description: "Delegate work and review it against a clear quality gate"
+  default_prompt: "Use $orchestrate for this task."
