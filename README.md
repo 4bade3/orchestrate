@@ -135,7 +135,7 @@ cheapest model and a fresh session per 3-minute tick, so the cost stays low.
 
 ![Sample dashboard card](docs/dashboard-sample.png)
 
-[Open the live sample](docs/dashboard-sample.html). Without T3, run
+[Open the sample](docs/dashboard-sample.html) (the browser build, with its own background). In T3 the card uses the app theme, and only the newest card in the thread is current. Without T3, run
 `node skills/orchestrate/scripts/dashboard.mjs snapshot.json --standalone --out card.html`
 and open the file; it refreshes every 30 seconds. Details:
 [dashboard.md](skills/orchestrate/references/dashboard.md).
