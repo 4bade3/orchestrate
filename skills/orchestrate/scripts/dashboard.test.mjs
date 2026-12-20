@@ -188,6 +188,7 @@ test('PR counts show when the list row has no PR array', () => {
   const r = render(snap([th('r', null, 'root', 'running', 9, { pullRequests: [], pullRequestCount: 3, openPullRequestCount: 1 })]));
   assert.match(r.html, /1 open/);
   assert.match(r.html, /2 done/);
+  assert.doesNotMatch(r.html, /2 merged/); // header must not call count-only PRs merged
   const l = render(snap([th('r', null, 'root', 'running', 9, { linkedPullRequest: { number: 5, state: 'merged' } })]));
   assert.match(l.html, /#5 merged/);
 });

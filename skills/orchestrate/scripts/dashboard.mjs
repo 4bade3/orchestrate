@@ -85,7 +85,7 @@ export function buildTree(threads, rootId, since = null, now = Date.now()) {
 export function summarize(rows, now) {
   const n = s => rows.filter(r => r.status === s).length;
   const prs = new Map();
-  for (const r of rows) for (const p of r.prs) prs.set(p.key, [p.state, p.n ?? 1]);
+  for (const r of rows) for (const p of r.prs) prs.set(p.key, [p.lbl ?? p.state, p.n ?? 1]);
   const start = Math.min(...rows.map(r => ts(r.t.createdAt)));
   const active = rows.some(r => r.status === 'running' || r.status === 'waiting');
   const end = active ? now : Math.max(...rows.map(r => ts(r.t.updatedAt)));
@@ -93,6 +93,7 @@ export function summarize(rows, now) {
     running: n('running'), waiting: n('waiting'), done: n('done'), failed: n('failed'),
     prOpen: [...prs.values()].reduce((a, [s, n]) => a + (s === 'open' ? n : 0), 0),
     prMerged: [...prs.values()].reduce((a, [s, n]) => a + (s === 'merged' ? n : 0), 0),
+    prDone: [...prs.values()].reduce((a, [s, n]) => a + (s === 'done' ? n : 0), 0),
     start, end, finished: !active,
   };
 }
@@ -201,6 +202,7 @@ export function render(snapshot, { standalone = false, noRefresh = false } = {})
     `<span class="sp"></span>` +
     (sum.prOpen ? `<span class="b pr">${sum.prOpen} open</span>` : '') +
     (sum.prMerged ? `<span class="b pr merged">${sum.prMerged} merged</span>` : '') +
+    (sum.prDone ? `<span class="b pr merged">${sum.prDone} done</span>` : '') +
     `<span class="e" style="width:auto" data-s="${sum.start}"${sum.finished || !standalone ? '' : ' data-live'}>${fmt(sum.end - sum.start)}</span></div>`;
   const final = sum.finished;
   const head = (standalone && !final && !noRefresh ? '<meta http-equiv="refresh" content="30">' : '') +
@@ -235,7 +237,7 @@ function main(argv) {
     for (let grew = true; grew;) { grew = false; for (const t of live) if (!keep.has(t.threadId) && keep.has(t.parentThreadId)) { keep.add(t.threadId); grew = true; } }
     snap.threads = live.filter(t => keep.has(t.threadId));
     // a new request (different since) starts its own done count
-    snap.finishedTicks = prevState.since === snap.since ? Number(prevState.finishedTicks) || 0 : 0;
+    snap.finishedTicks = ts(prevState.since) === ts(snap.since) ? Number(prevState.finishedTicks) || 0 : 0;
     stateTarget = f;
   }
   const r = render(snap, { standalone: flag('standalone'), noRefresh: flag('no-refresh') });
