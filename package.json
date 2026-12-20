@@ -1,0 +1,14 @@
+{
+  "name": "orchestrate",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test",
+    "validate": "node scripts/validate-skill.mjs"
+  }
+}
