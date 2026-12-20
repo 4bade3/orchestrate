@@ -1,0 +1,138 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { statusOf, parseTitle, shortModel, buildTree, summarize, fmt, render, ROW_H } from './dashboard.mjs';
+
+const script = fileURLToPath(new URL('./dashboard.mjs', import.meta.url));
+const NOW = Date.parse('2026-12-21T10:00:00Z');
+const at = m => new Date(NOW - m * 60000).toISOString();
+const th = (threadId, parentThreadId, title, status, age, extra = {}) =>
+  ({ threadId, parentThreadId, title, status, model: 'claude-opus-5-5', createdAt: at(age), updatedAt: at(age - 5), pullRequests: [], settled: false, ...extra });
+const snap = (threads, extra = {}) => ({ rootThreadId: 'r', now: NOW, threads, ...extra });
+
+test('statusOf maps thread states to four card states', () => {
+  for (const s of ['running', 'starting', 'preparing', 'queued']) assert.equal(statusOf({ status: s }), 'running');
+  assert.equal(statusOf({ status: 'waiting' }), 'waiting');
+  assert.equal(statusOf({ status: 'completed' }), 'done');
+  for (const s of ['failed', 'interrupted', 'cancelled', 'rolled_back']) assert.equal(statusOf({ status: s }), 'failed');
+  assert.equal(statusOf({ status: 'idle', settled: true }), 'done');
+  assert.equal(statusOf({ status: 'idle', settled: false }), 'waiting');
+});
+
+test('parseTitle reads round and score', () => {
+  assert.deepEqual(parseTitle('Critic round 6'), { round: 6, score: null });
+  assert.deepEqual(parseTitle('Critic round 2 · 9/10'), { round: 2, score: 9 });
+  assert.deepEqual(parseTitle('Review 8.5 / 10'), { round: null, score: 8.5 });
+  assert.deepEqual(parseTitle('Builder'), { round: null, score: null });
+});
+
+test('shortModel and fmt', () => {
+  assert.equal(shortModel('claude-opus-5-5'), 'opus-5-5');
+  assert.equal(shortModel('gpt-6.2-sol'), '6.2-sol');
+  assert.equal(fmt(5000), '5s');
+  assert.equal(fmt(125000), '2m 05s');
+  assert.equal(fmt(3 * 3600e3 + 7 * 60e3), '3h 07m');
+  assert.equal(fmt(-5), '0s');
+});
+
+test('buildTree keeps only the root and its descendants, ordered by start', () => {
+  const rows = buildTree([
+    th('r', null, 'root', 'running', 30),
+    th('b', 'r', 'second', 'running', 10),
+    th('a', 'r', 'first', 'running', 20),
+    th('a1', 'a', 'leaf', 'completed', 15),
+    th('x', null, 'unrelated', 'running', 5),
+    th('y', 'x', 'unrelated child', 'running', 5),
+  ], 'r');
+  assert.deepEqual(rows.map(r => [r.t.threadId, r.depth]), [['r', 0], ['a', 1], ['a1', 2], ['b', 1]]);
+  assert.throws(() => buildTree([th('x', null, 'x', 'running', 1)], 'r'), /not in snapshot/);
+});
+
+test('buildTree survives parent cycles', () => {
+  const rows = buildTree([th('r', null, 'root', 'running', 3), th('a', 'r', 'a', 'running', 2), th('r2', 'a', 'loop', 'running', 1, { threadId: 'a' })], 'r');
+  assert.equal(rows.length, 2);
+});
+
+test('summarize counts states and dedupes PRs', () => {
+  const pr = { number: 7, state: 'open', url: 'u/7' };
+  const rows = buildTree([
+    th('r', null, 'root', 'running', 30, { pullRequests: [pr] }),
+    th('a', 'r', 'a', 'completed', 20, { pullRequests: [pr, { number: 8, state: 'MERGED', url: 'u/8' }] }),
+    th('b', 'r', 'b', 'failed', 10),
+    th('c', 'r', 'c', 'waiting', 5),
+  ], 'r');
+  const s = summarize(rows, NOW);
+  assert.deepEqual([s.running, s.waiting, s.done, s.failed, s.prOpen, s.prMerged, s.finished], [1, 1, 1, 1, 1, 1, false]);
+  assert.equal(s.end, NOW);
+});
+
+test('render: running card has live timers, fixed row height and theme variables', () => {
+  const r = render(snap([th('r', null, 'Root <task>', 'running', 30), th('a', 'r', 'Critic round 2 · 9/10', 'running', 5)]));
+  assert.equal(r.done, false);
+  assert.equal(r.rows, 2);
+  assert.equal(r.height, 32 + 2 * ROW_H + 8);
+  assert.match(r.html, /data-live/);
+  assert.match(r.html, /<script>/);
+  assert.match(r.html, /var\(--info\)/);
+  assert.match(r.html, /9\/10/);
+  assert.match(r.html, /Root &lt;task&gt;/);
+  assert.doesNotMatch(r.html, /Root <task>/);
+  assert.doesNotMatch(r.html, /100vh|height:100%|<meta http-equiv/);
+  assert.doesNotMatch(r.html, /body\{[^}]*background/);
+});
+
+test('render: final card has no timers, no refresh and says Done', () => {
+  const r = render(snap([th('r', null, 'root', 'completed', 30), th('a', 'r', 'a', 'completed', 20)]), { standalone: true });
+  assert.equal(r.done, true);
+  assert.doesNotMatch(r.html, /data-live|<script>|http-equiv/);
+  assert.match(r.html, /Done/);
+});
+
+test('render: failed child shows failed count, not Done', () => {
+  const r = render(snap([th('r', null, 'root', 'completed', 30), th('a', 'r', 'a', 'failed', 20)]));
+  assert.equal(r.done, true);
+  assert.doesNotMatch(r.html, /<b>Done<\/b>/);
+  assert.match(r.html, /class="c failed"/);
+});
+
+test('render: PR chips and standalone extras', () => {
+  const threads = [th('r', null, 'root', 'running', 9, { pullRequests: [{ number: 3, state: 'merged' }, { number: 4, state: 'open' }] })];
+  const t3 = render(snap(threads));
+  assert.match(t3.html, /#3 merged/);
+  assert.match(t3.html, /#4 open/);
+  assert.doesNotMatch(t3.html, /--background:#/);
+  const solo = render(snap(threads), { standalone: true });
+  assert.match(solo.html, /http-equiv="refresh" content="30"/);
+  assert.match(solo.html, /--background:#/);
+  assert.doesNotMatch(render(snap(threads), { standalone: true, noRefresh: true }).html, /http-equiv/);
+});
+
+test('render accepts numeric timestamps', () => {
+  const r = render(snap([{ ...th('r', null, 'root', 'running', 1), createdAt: NOW - 60000, updatedAt: NOW }]));
+  assert.match(r.html, />1m 00s</);
+});
+
+test('cli: reads a file and writes html, prints one JSON line', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'dash-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, 's.json'), JSON.stringify(snap([th('r', null, 'root', 'running', 3)])));
+  const out = join(dir, 'sub', 'o.html');
+  const line = JSON.parse(execFileSync(process.execPath, [script, join(dir, 's.json'), '--out', out, '--standalone'], { encoding: 'utf8' }));
+  assert.deepEqual([line.out, line.done, line.rows], [out, false, 1]);
+  assert.match(await readFile(out, 'utf8'), /^<!doctype html>/);
+});
+
+test('cli: reads stdin and fails cleanly on a missing root', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'dash-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const ok = spawnSync(process.execPath, [script, '-', '--out', join(dir, 'o.html')], { input: JSON.stringify(snap([th('r', null, 'root', 'completed', 3)])), encoding: 'utf8' });
+  assert.equal(ok.status, 0);
+  assert.equal(JSON.parse(ok.stdout).done, true);
+  const bad = spawnSync(process.execPath, [script, '-', '--out', join(dir, 'b.html')], { input: JSON.stringify({ rootThreadId: 'nope', threads: [] }), encoding: 'utf8' });
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /not in snapshot/);
+});
