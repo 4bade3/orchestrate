@@ -1,0 +1,13 @@
+{
+  "name": "orchestrate",
+  "description": "A skill for delegating work and reviewing the result.",
+  "owner": {
+    "name": "4bade3"
+  },
+  "plugins": [
+    {
+      "name": "orchestrate",
+      "source": "./"
+    }
+  ]
+}

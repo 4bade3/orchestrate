@@ -1,0 +1,8 @@
+{
+  "name": "orchestrate",
+  "version": "0.1.0",
+  "description": "Coordinate agent work with manager, builder, and critic roles.",
+  "author": {
+    "name": "4bade3"
+  }
+}
