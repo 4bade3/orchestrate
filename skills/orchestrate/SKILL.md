@@ -31,7 +31,9 @@ command, follow its instructions.
 ## 2. Choose a model and effort
 
 Read [models.md](references/models.md). Pick the smallest available model that
-fits the job. Never use a model listed there as banned, including its aliases.
+fits the job. The table names variants: use the newest version of the chosen
+variant, found as that file describes, unless the user names a version.
+Never use a model listed there as banned, including its aliases.
 Default effort is medium. Reserve high for critics and hard bugs. Avoid any
 higher setting or automatic escalation. Set model and effort explicitly
 where the host supports them, and give each child its own brief.
@@ -130,13 +132,16 @@ and optional hooks.
 
 Enable this if your host exposes T3 Code delegation. Use `delegate_task` for
 L0 → L1 so an L1 can start children. For L1 → L2, use the native tool for the
-same provider when it can set the requested model and effort. If it cannot,
-use `delegate_task` when the live T3 catalog supports those settings. Use
-`delegate_task` for cross-provider work. Add-on A can choose the provider and
-is optional.
+same provider when it can set the requested model and effort. A tool that
+takes only aliases, such as Claude Code's Agent, cannot set an exact version.
+If the native tool cannot set both, use `delegate_task` when the live T3
+catalog supports those settings. Use `delegate_task` for cross-provider work.
+Add-on A can choose the provider and is optional.
 
-Before your first `delegate_task`, call `orchestrator_capabilities` and check
-the live catalog. Set `providerInstanceId`, model, and supported options.
+Before you first spawn a variant, find its newest version with
+`orchestrator_capabilities` and `search`, as [models.md](references/models.md)
+describes. Set `providerInstanceId`, the exact model id, and only the options
+listed for that model.
 Claude uses `claudeAgent` and `effort`; Codex uses `codex` and
 `reasoningEffort`. Use standard service unless speed is needed.
 
