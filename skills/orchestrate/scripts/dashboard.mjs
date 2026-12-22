@@ -31,7 +31,7 @@
 //   LINK = {kind: thread|branch|pr|ci|url, label, href?, state?}
 // hrefs are kept only when they start with http(s):// or t3-thread://; a markdown link [Title](url) (the
 // t3_thread_list `link` form) is reduced to its url first. A thread with waitingForInput adds a Needs-you row
-// `input:<threadId>` and counts as user-pending; a Main row with unpushed:true (merged into the local main
+// `input:<threadId>` and counts as user-pending; a row with unpushed:true (in the local main
 // only) adds one Needs-you row `push-main`. All text is escaped.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve, basename } from 'node:path';
@@ -225,10 +225,10 @@ function withInputNeeds(m) {
   return out;
 }
 
-// A Main row merged only into the local main (`unpushed`, from `stages`) adds the Needs-you row
+// A row whose work is only in the local main (`unpushed`, from `stages`) adds the Needs-you row
 // `push-main` once; it drops out again when no row is unpushed any more.
 function withPushNeed(m, needs) {
-  const rows = m.where.filter(w => w.stage === 'main' && w.unpushed && !w.closed);
+  const rows = m.where.filter(w => w.unpushed && !w.closed);
   const out = needs.filter(n => n.id !== 'push-main' || rows.length);
   if (rows.length && !out.some(n => n.id === 'push-main'))
     out.push({ id: 'push-main', kind: 'merge', icon: '⇧', title: 'Push main', branch: rows.map(w => w.branch ?? w.label).join(', '), auto: true });
@@ -691,8 +691,10 @@ export function changed(state, list, { root, since, title } = {}) {
   addRecent(state, events);
   // branches still on their way to main, and Main rows still waiting for a push of main, so each
   // tick re-checks them with `stages` (a push changes no thread, so nothing else would clear them)
-  const recheck = w => (normStage(w.stage) === 'main' ? !!w.unpushed : !w.settled);
-  out.branches = [...new Set(arr(state.model.where).filter(w => w.branch && !w.closed && recheck(w)).map(w => w.branch))];
+  const recheck = w => !!w.unpushed || (normStage(w.stage) !== 'main' && !w.settled);
+  // `<repo>:<branch>` when the row came from `stages`, so other repos skip it
+  const refOf = w => (String(w.id ?? '').endsWith(`:${w.branch}`) ? w.id : w.branch);
+  out.branches = [...new Set(arr(state.model.where).filter(w => w.branch && !w.closed && recheck(w)).map(refOf))];
   out.known = known(state);
   return out;
 }
@@ -815,16 +817,22 @@ export function stages(repo, branches, { gh = true, main, staging } = {}) {
   // whose subject names the branch ("Merge branch 'x'", "Merge pull request #N from o/x"). A branch
   // only created from a merged tip, or fast-forwarded into main, has no such merge.
   const reEsc = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const secs = v => (/^\d+$/.test(v ?? '') ? Number(v) : null);
   const merges = new Map();
   const mergedByCommit = (b, tip, m) => {
-    if (!merges.has(m)) merges.set(m, (git('log', '--first-parent', '--merges', '--max-count=500', '--format=%P%x09%s', m) ?? '').split('\n').filter(Boolean)
-      .map(l => { const [ps, ...rest] = l.split('\t'); return { parents: ps.split(' ').slice(1), subject: rest.join('\t') }; }));
-    const re = new RegExp(`(^|[\\s'"/])${reEsc(b)}($|[\\s'"])`);
-    return merges.get(m).some(x => x.parents.includes(tip) && re.test(x.subject));
+    if (!merges.has(m)) merges.set(m, (git('log', '--first-parent', '--merges', '--max-count=500', '--format=%P%x09%ct%x09%s', m) ?? '').split('\n').filter(Boolean)
+      .map(l => { const [ps, ct, ...rest] = l.split('\t'); return { parents: ps.split(' ').slice(1), at: Number(ct), subject: rest.join('\t').replace(/ into \S+$/, '') }; }));
+    // whole names only: 'x' or 'origin/x', "from <owner>/x", "Merged in x (", never the x of feat/x
+    const n = reEsc(b), re = new RegExp(`'(?:${reEsc(remote ?? 'origin')}/)?${n}'|^Merge pull request #\\d+ from [^\\s/]+/${n}$|^Merged in ${n} \\(`);
+    // a local branch created after that merge reuses an old name (stale origin/x): no work yet
+    const born = has(`refs/heads/${b}`) ? secs(/@\{(\d+)\}$/.exec((git('reflog', 'show', '--date=unix', '--format=%gd', `refs/heads/${b}`) ?? '').split('\n').pop())?.[1]) : null;
+    return merges.get(m).some(x => x.parents.includes(tip) && re.test(x.subject) && (born == null || born <= x.at));
   };
   const OWN = /^(commit( \([^)]*\))?|cherry-pick|revert|am):|^(merge|pull)\b[^:]*: Merge made by/;
   const name = web ? web.split('/').pop() : basename(resolve(repo));
   const out = { repo: web ?? name, main: mainName, staging: stagingName, branches: [], where: [], prs: [] };
+  // `<repo>:<branch>` (the form `changed` prints) counts only in its own repo; ':' is illegal in a branch name
+  branches = [...new Set(branches.map(x => { const i = x.lastIndexOf(':'); return i < 0 ? x : x.slice(0, i) === name ? x.slice(i + 1) : null; }).filter(Boolean))];
   for (const b of branches) {
     const localRef = has(`refs/heads/${b}`) ? `refs/heads/${b}` : null, local = !!localRef;
     const remoteRef = remote && has(`refs/remotes/${remote}/${b}`) ? `refs/remotes/${remote}/${b}` : null;
@@ -855,7 +863,7 @@ export function stages(repo, branches, { gh = true, main, staging } = {}) {
       // but only own commits that landed in a main count as work
       const netEmpty = own > 0 && mainRefs.length > 0 && mainRefs.some(m => { const mb = git('merge-base', m, ref); return !!mb && git('diff', '--name-only', mb, ref) === ''; });
       let noWork = false, landedIn = null;
-      if (b === mainName) { /* the main branch itself: always Main, see below */ }
+      if (b === mainName) { /* the main branch itself: Main unless dirty, see below */ }
       else if (mainRefs.length && (own === 0 || netEmpty) && !prStage) {
         let shas = [];
         if (local) {
@@ -875,8 +883,8 @@ export function stages(repo, branches, { gh = true, main, staging } = {}) {
       const unpushed = remoteRef ? info.ahead > 0 : local && info.commits > 0;
       const inMain = mainRefs.some(m => isAnc(ref, m) || (count(`${m}..${ref}`) > 0 && contentIn(ref, m)));
       const inStaging = stagingRef && (isAnc(ref, stagingRef) || contentIn(ref, stagingRef));
-      info.stage = b === mainName ? 'main'
-        : info.dirty || (noWork && !wasPushed) ? 'local' : noWork ? 'feature'
+      info.stage = info.dirty ? 'local' : b === mainName ? 'main'
+        : noWork && !wasPushed ? 'local' : noWork ? 'feature'
         // merged PR whose remote branch is gone (or matches): main/staging even if a squash left it "ahead"
           : prStage && (!remoteRef || info.ahead === 0) ? prStage
             : remoteRef && info.ahead > 0 ? 'local'
@@ -897,11 +905,11 @@ export function stages(repo, branches, { gh = true, main, staging } = {}) {
     if (info.gone) {
       out.where.push({ id: `${name}:${b}`, branch: b, _remove: true });
       if (mainAhead && !branches.includes(mainName) && !out.where.some(w => w.id === `${name}:${mainName}`))
-        out.where.push({ id: `${name}:${mainName}`, label: mainName, branch: mainName, stage: 'main', unpushed: true, ...(web ? { href: web } : {}) });
+        out.where.push({ id: `${name}:${mainName}`, label: mainName, branch: mainName, stage: dirtyIn(mainName) ? 'local' : 'main', unpushed: true, ...(web ? { href: web } : {}) });
     }
     if (info.stage) out.where.push({
       id: `${name}:${b}`, label: b, branch: b, stage: info.stage, ...(pr?.state === 'closed' ? { closed: true } : {}),
-      ...(info.stage === 'main' ? { unpushed: !!info.unpushed } : {}),
+      unpushed: !!info.unpushed,
       ...(web ? { href: info.stage === 'main' && !pr ? web : pr?.url ?? `${web}/tree/${b}` } : {}),
     });
     if (pr) out.prs.push({ ...pr, branch: b });
