@@ -54,9 +54,8 @@ when GraphQL is low.
   `DIRTY`, or if new base commits touch this PR's files.
 - If another PR makes this one obsolete, unwatch, report it, and ask before
   closing unless closure was authorized.
-- Merge only if the user explicitly says "full send" and its merge gate
-  passes. Never use `--admin`. If the `full-send` skill (Claude plugin:
-  `/orchestrate:full-send`) is missing, hand off the ready PR. Without merge authorization,
-  unwatch and report readiness.
+- Merge only if the user explicitly asked for it, such as with "full send"
+  or "merge it when green", and all checks and reviews are settled. Never use
+  `--admin`. Otherwise unwatch and report that the PR is ready.
 
 Adapted and modified from [tstack](https://github.com/t3dotgg/tstack). See [LICENSE](LICENSE).
