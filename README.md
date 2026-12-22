@@ -141,7 +141,8 @@ one-glance summary:
   "＋" for work done but not asked, "−" for asked work that was dropped or blocked.
 - **Needs you, Team, Recent:** approvals and decisions only you can make (a
   thread waiting for your answer shows up here on its own, and so does "Push
-  main" when work is merged only into your local main); leads and their
+  main" when work is merged only into your local main, until you push it or
+  say you will not); leads and their
   builders and critics with rounds, scores, commits and tests; a short event log.
 
 Every part is clickable: strip segments, counts, ring, clock, ⚑, pipeline

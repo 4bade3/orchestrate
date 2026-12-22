@@ -53,10 +53,24 @@ LINK = { kind: thread | branch | pr | ci | url, label, href?, state? }
   only) adds one Needs-you row `push-main` ("Push main"); it drops out once
   no Main row is unpushed. `changed` lists such branches in `branches` every
   tick, so the tick after the user pushes main clears the flag even though no
-  thread changed.
+  thread changed. A branch deleted while the local main is ahead of its
+  remote (`git merge --no-ff x; git branch -d x`) gives way to a repo-level
+  row `{id:"<repo>:<main>", branch:<main>, stage:main, unpushed:true}`, so
+  "Push main" stays until main is pushed (the gone branch's own row is
+  removed, never shown as Main: it may have been abandoned). If the user means
+  never to push main, send `{id, "closed":true}` for each Main row with
+  `unpushed:true`: closed rows add no "Push main" and are not re-checked.
+  `settled` does not hide it, and `_remove` on the `push-main` Needs-you row
+  alone comes back on the next render.
 - Main means the work reached main once. Work merged and then reverted on
   main still shows Main; send `{id, "settled":true}` or `_remove` for it if
-  it should not count.
+  it should not count. A branch whose own net change is empty (a commit and
+  its revert on the branch, or only a merge of main) is not Main unless an
+  own commit landed in main.
+- `stages` cannot see every merge: a branch made in another clone and merged
+  by fast-forward, or a remote-only branch without gh, may stay Feature. Send
+  `{id, "settled":true}` for a Feature row whose work the threads say is
+  merged or finished.
 - A v1 snapshot (`{rootThreadId, title, since, threads}`) still renders: it
   becomes a model with the team from threads.
 
@@ -97,7 +111,7 @@ All print one JSON line. `S` is the state file.
 | `merge --state S --patch patch.json` | Deep-merges facts. Lists merge by key (`id`, `threadId`, PR `url`, `where.id`); objectives, Needs you and drift fall back to the same title and get `id` = a slug of the title when none is given; `"_remove": true` deletes an item (by id, or by title); Recent is a union. `{"watched":[url]}` / `{"unwatched":[url]}` confirm PR watch calls. |
 | `render --state S --out F` | Renders; prints `{out, height, done, end, why, cadenceMs, cadenceChanged, watch, unwatch, rows}`. `watch`/`unwatch` list PR urls to (un)watch; each url stays listed every render until `merge` confirms it. Add `--standalone` for a browser page, `--open` to open every section. |
 | `render model.json --out F` | Renders a hand-written model (no state). |
-| `stages --repo DIR --branches a,b` | Read-only git/gh: per branch, Local (uncommitted changes in its own worktree, unpushed commits, or a never-pushed branch with nothing ahead of main and no own work: one that only synced with a fast-forward or rebase, or had its commits reset away unmerged), Feature (pushed or open PR; also a pushed or remote-only branch with nothing ahead of main and no own work, such as `git switch -c x; git push -u origin x`), Staging (in `staging`/`develop`/`dev`), Main (in the default branch, local or remote, so a fast-forward or `--no-ff` merge of a never-pushed branch counts, with `unpushed:true` on the row while only the local main has it; its change already in it after a squash or rebase merge; or PR merged and the remote branch gone). A branch with nothing ahead of main and no merged PR is Main only on own-work evidence: its reflog records a commit made on it (commit, amend, cherry-pick, a real merge) that is still in its history, or, when all were reset away, one whose change landed in main (`git merge --squash x` then `git reset --hard main` on x). A remote-only branch has no reflog, so without a merged PR it stays Feature; send `settled:true` if it is done. All git calls use full refs (`refs/heads/`, `refs/remotes/`), so a tag with a branch's name is ignored. A branch gone locally and remotely with no merged PR gets `gone:true` and a `{id, branch, "_remove":true}` where row, so `merge` drops it (its old tip is unknown; merged work is already on main). An upstream counts as pushed only when it is the same-name remote branch, so `git worktree add -b X <path> origin/main` stays Local until it has commits. Prints `{branches, where, prs}` ready to merge. Works without gh or a remote. |
+| `stages --repo DIR --branches a,b` | Read-only git/gh: per branch, Local (uncommitted changes in its own worktree, unpushed commits, or a never-pushed branch with nothing ahead of main and no own work: one that only synced with a fast-forward or rebase, or had its commits reset away unmerged), Feature (pushed or open PR; also a pushed or remote-only branch with nothing ahead of main and no own work, such as `git switch -c x; git push -u origin x`), Staging (in `staging`/`develop`/`dev`), Main (in the default branch, local or remote, so a fast-forward or `--no-ff` merge of a never-pushed branch counts, with `unpushed:true` on the row while only the local main has it; its change already in it after a squash or rebase merge; or PR merged and the remote branch gone). A branch with nothing ahead of main and no merged PR is Main only on own-work evidence: its reflog records a commit made on it (commit, amend, cherry-pick, a real merge) that is still in its history, or, when all were reset away, one whose change landed in main (`git merge --squash x` then `git reset --hard main` on x). A branch with no own reflog commits (remote-only, or made in another clone) is Main when it was merged with a merge commit: its tip is a later parent of a merge on main's first-parent chain whose subject names the branch (`Merge branch 'x'`, `Merge pull request #N from o/x`). A fast-forward merge leaves no such trace, so such a branch stays Feature; send `settled:true` if it is done. A branch whose commits add nothing to main (a commit and its revert, or only a `--no-ff` merge of main) follows the no-work rules unless one of its own commits landed in main. The main branch itself is always Main, with `unpushed:true` while the local main is ahead of its remote. All git calls use full refs (`refs/heads/`, `refs/remotes/`), so a tag with a branch's name is ignored. A branch gone locally and remotely with no merged PR gets `gone:true` and a `{id, branch, "_remove":true}` where row, so `merge` drops it (its old tip is unknown; merged work is already on main); while the local main is ahead of its remote, a repo-level main row with `unpushed:true` is added too, so "Push main" stays. An upstream counts as pushed only when it is the same-name remote branch, so `git worktree add -b X <path> origin/main` stays Local until it has commits. Prints `{branches, where, prs}` ready to merge. Works without gh or a remote. |
 | `snapshot.json --out F [--state S]` | v1 usage, unchanged. |
 
 ## The watcher thread
@@ -197,9 +211,11 @@ S = <SCRATCH>/state-<ROOT>.json
    only if both are empty):
    run D stages --repo <dir> --branches <b1,b2>  and put its "where" and "prs"
    into the patch. Send {id, "_remove":true} for a where row of deleted or
-   abandoned work, and {id, "settled":true} for local-only work meant to stay
-   local. Add recent [{ts, status, title <=6 words, href}] for PR
-   merged / CI failed / review events you saw.
+   abandoned work, {id, "settled":true} for local-only work meant to stay
+   local or for a Feature row whose work the threads say is merged or
+   finished, and {id, "closed":true} for each Main row with unpushed:true
+   only if the user said main will not be pushed. Add recent [{ts, status,
+   title <=6 words, href}] for PR merged / CI failed / review events you saw.
 5) If the patch has anything: write it to <SCRATCH>/patch-<ROOT>.json and run
    D merge --state S --patch <SCRATCH>/patch-<ROOT>.json
 6) Run: D render --state S --out <SCRATCH>/dash-<ROOT>.html

@@ -43,6 +43,16 @@ and [Semantic Versioning](https://semver.org/).
   already merged commit) counts as Main instead of staying Local.
 - `stages` uses full refs, so a tag named like a branch or like main cannot
   change a stage.
+- Deleting a branch after merging it into the unpushed local main no longer
+  drops "Push main": a repo-level main row keeps it until main is pushed.
+- Without gh, a branch merged with a merge commit (remote-only, or made in
+  another clone) shows as Main when a merge on main's first-parent chain names
+  it; a fast-forwarded one stays Feature, and the watcher settles Feature rows
+  the threads call merged or finished.
+- A never-pushed branch whose net change is empty (commit then revert, or only
+  a merge of main) no longer shows as Main.
+- Documented how to drop "Push main" for good when main is never pushed:
+  `closed` on the unpushed Main rows.
 - A watcher fact's `status` no longer overrides the thread's own status.
 - An `idle` thread with nothing pending counts as done.
 - The first ending render asks for a 5-minute tick, so the Done card is
