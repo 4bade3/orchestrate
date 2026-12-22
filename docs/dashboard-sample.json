@@ -1,67 +1,228 @@
 {
-  "title": "Ship rate limiting",
-  "now": "2026-12-21T10:00:00Z",
-  "since": "2026-12-21T08:46:00Z",
-  "objectives": [
-    { "id": "limiter", "title": "Limiter middleware", "short": "Limiter", "status": "done", "stage": "main",
-      "links": [{ "kind": "pr", "label": "#41 merged", "href": "https://github.com/example-org/api/pull/41", "state": "merged" },
-                { "kind": "ci", "label": "CI ✓", "href": "https://github.com/example-org/api/pull/41/checks", "state": "pass" },
-                { "kind": "thread", "label": "L1 thread", "href": "t3-thread://thread/th-l1-api" }] },
-    { "id": "redis", "title": "Redis-backed store", "short": "Redis", "status": "running", "stage": "feature",
-      "links": [{ "kind": "branch", "label": "feat/redis-store", "href": "https://github.com/example-org/api/tree/feat/redis-store" },
-                { "kind": "pr", "label": "#42", "href": "https://github.com/example-org/api/pull/42" },
-                { "kind": "thread", "label": "L1 thread", "href": "t3-thread://thread/th-l1-redis" }] },
-    { "id": "headers", "title": "429 + Retry-After headers", "short": "Headers", "status": "done", "stage": "main",
-      "links": [{ "kind": "pr", "label": "#41 merged", "href": "https://github.com/example-org/api/pull/41", "state": "merged" }] },
-    { "id": "docs", "title": "Docs page", "short": "Docs", "status": "running", "stage": "local",
-      "links": [{ "kind": "branch", "label": "docs/rate-limits" }, { "kind": "thread", "label": "L1 thread", "href": "t3-thread://thread/th-l1-redis" }] },
-    { "id": "load", "title": "Load test at 2k rps", "short": "Load test", "status": "todo", "note": "after Redis" },
-    { "id": "admin", "title": "Admin override toggle", "short": "Admin", "status": "blocked", "note": "blocked: needs a product decision" }
-  ],
-  "drift": {
-    "added": [{ "title": "flaky clock test fix", "href": "https://github.com/example-org/api/pull/41" }],
-    "dropped": [{ "title": "admin toggle", "href": "t3-thread://thread/th-root" }]
+ "thread": "sample-main",
+ "project": "Rate limits for the public API",
+ "opened": "2026-01-05T09:00:00.000Z",
+ "threads": [],
+ "next": {
+  "asked": 5,
+  "extra": 2
+ },
+ "asked": [
+  {
+   "id": "1",
+   "task": "Limit requests per client",
+   "status": "Done",
+   "branch": "main",
+   "built": "Opus 5.6",
+   "reviewed": "Sol 6.2",
+   "score": "9/10",
+   "asked": "Stop one client from using up the whole API.",
+   "result": "Too many requests now get a clear error and a time to retry.",
+   "how": "The first version let two requests through at once, so the counter was reworked.",
+   "steps": {
+    "local": [
+     "Yes",
+     "Tests pass"
+    ],
+    "feature": [
+     "Merged",
+     "feat/limiter"
+    ],
+    "pr": [
+     "Merged",
+     "PR #12",
+     "https://github.com/acme/api/pull/12"
+    ],
+    "main": [
+     "Yes",
+     "Checks pass"
+    ],
+    "use": [
+     "No",
+     "Not deployed yet"
+    ]
+   },
+   "sessions": [
+    [
+     "Lead",
+     "sample-lead-1"
+    ]
+   ],
+   "links": [
+    [
+     "PR #12",
+     "https://github.com/acme/api/pull/12"
+    ]
+   ],
+   "rounds": [
+    {
+     "round": "1",
+     "found": "Two requests at once could pass the limit.",
+     "built": [
+      "Opus 5.6",
+      "sample-builder-1"
+     ],
+     "reviewed": [
+      "Sol 6.2",
+      "sample-critic-1"
+     ],
+     "score": "7/10"
+    },
+    {
+     "round": "2",
+     "found": "Passed. One small naming fix.",
+     "built": [
+      "Opus 5.6",
+      "sample-builder-2"
+     ],
+     "reviewed": [
+      "Sol 6.2",
+      "sample-critic-2"
+     ],
+     "score": "9/10"
+    }
+   ]
   },
-  "where": [
-    { "id": "api:docs/rate-limits", "label": "Docs draft", "stage": "local", "branch": "docs/rate-limits", "detail": "docs/rate-limits · 2 unpushed" },
-    { "id": "api:feat/redis-store", "label": "Redis store", "stage": "feature", "branch": "feat/redis-store", "href": "https://github.com/example-org/api/pull/42" },
-    { "id": "api:feat/limiter", "label": "Limiter + headers", "stage": "main", "branch": "feat/limiter", "detail": "main", "href": "https://github.com/example-org/api" }
-  ],
-  "needsYou": [
-    { "id": "tier", "kind": "decision", "title": "Free-tier limit: 100 or 300 rpm?", "href": "t3-thread://thread/th-root" }
-  ],
-  "prs": [
-    { "number": 41, "url": "https://github.com/example-org/api/pull/41", "state": "merged", "ci": "pass", "review": "approved", "branch": "feat/limiter" },
-    { "number": 42, "url": "https://github.com/example-org/api/pull/42", "state": "open", "ci": "running", "review": "pending", "branch": "feat/redis-store" }
-  ],
-  "team": [
-    { "threadId": "th-l1-api", "title": "API: limiter middleware", "level": "L1", "status": "done", "stage": "main", "score": 9,
-      "createdAt": "2026-12-21T08:47:00Z", "updatedAt": "2026-12-21T09:31:00Z", "model": "claude-sonnet-5-5",
-      "rounds": [7, 8, 9], "commits": 6, "tests": "48 ✓", "openFindings": 0, "branch": "feat/limiter",
-      "branchHref": "https://github.com/example-org/api/tree/feat/limiter", "href": "t3-thread://thread/th-l1-api",
-      "links": [{ "kind": "pr", "label": "#41 merged", "href": "https://github.com/example-org/api/pull/41", "state": "merged" }],
-      "children": [
-        { "threadId": "th-b1", "title": "Builder: middleware", "status": "done", "createdAt": "2026-12-21T08:48:00Z", "updatedAt": "2026-12-21T09:02:00Z", "href": "t3-thread://thread/th-b1" },
-        { "threadId": "th-c1", "title": "Critic round 1", "status": "done", "score": 7, "createdAt": "2026-12-21T09:02:00Z", "updatedAt": "2026-12-21T09:08:00Z", "href": "t3-thread://thread/th-c1" },
-        { "threadId": "th-c2", "title": "Critic round 2", "status": "done", "score": 8, "createdAt": "2026-12-21T09:13:00Z", "updatedAt": "2026-12-21T09:19:00Z", "href": "t3-thread://thread/th-c2" },
-        { "threadId": "th-c3", "title": "Critic round 3", "status": "done", "score": 9, "createdAt": "2026-12-21T09:24:00Z", "updatedAt": "2026-12-21T09:30:00Z", "href": "t3-thread://thread/th-c3" }
-      ] },
-    { "threadId": "th-l1-redis", "title": "Redis store + docs", "level": "L1", "status": "running", "stage": "feature", "round": 2,
-      "createdAt": "2026-12-21T08:49:00Z", "model": "claude-sonnet-5-5", "rounds": [6], "commits": 4, "tests": "31 ✓", "openFindings": "2 important",
-      "doing": "fix round 2", "branch": "feat/redis-store", "branchHref": "https://github.com/example-org/api/tree/feat/redis-store",
-      "href": "t3-thread://thread/th-l1-redis",
-      "links": [{ "kind": "pr", "label": "#42", "href": "https://github.com/example-org/api/pull/42" }, { "kind": "ci", "label": "CI ◐", "href": "https://github.com/example-org/api/pull/42/checks", "state": "running" }],
-      "children": [
-        { "threadId": "th-b2", "title": "Builder: Redis store", "status": "done", "createdAt": "2026-12-21T08:50:00Z", "updatedAt": "2026-12-21T09:22:00Z", "href": "t3-thread://thread/th-b2" },
-        { "threadId": "th-c4", "title": "Critic round 1", "status": "done", "score": 6, "createdAt": "2026-12-21T09:22:00Z", "updatedAt": "2026-12-21T09:29:00Z", "href": "t3-thread://thread/th-c4" },
-        { "threadId": "th-b3", "title": "Builder: fixes + docs", "status": "running", "createdAt": "2026-12-21T09:31:00Z", "href": "t3-thread://thread/th-b3" }
-      ] }
-  ],
-  "recent": [
-    { "ts": "2026-12-21T09:52:00Z", "status": "running", "title": "PR #42 CI started", "href": "https://github.com/example-org/api/pull/42/checks" },
-    { "ts": "2026-12-21T09:44:00Z", "status": "done", "title": "PR #41 merged", "href": "https://github.com/example-org/api/pull/41" },
-    { "ts": "2026-12-21T09:30:00Z", "status": "done", "title": "Critic round 3 · 9/10", "href": "t3-thread://thread/th-c3" },
-    { "ts": "2026-12-21T09:29:00Z", "status": "done", "title": "Critic round 1 · 6/10", "href": "t3-thread://thread/th-c4" },
-    { "ts": "2026-12-21T08:47:00Z", "status": "running", "title": "▶ API: limiter middleware", "href": "t3-thread://thread/th-l1-api" }
-  ]
+  {
+   "id": "2",
+   "task": "Explain the limits in the docs",
+   "status": "In review",
+   "branch": "docs/limits",
+   "built": "Sol 6.2",
+   "asked": "A short page on the limits and what to do when you hit one.",
+   "result": "The page is written.",
+   "left": "The second review, then the merge.",
+   "steps": {
+    "local": [
+     "Yes",
+     "Written"
+    ],
+    "feature": [
+     "Yes",
+     "docs/limits"
+    ],
+    "pr": [
+     "Partly",
+     "PR #13, open",
+     "https://github.com/acme/api/pull/13"
+    ],
+    "main": [
+     "No",
+     "Not merged"
+    ],
+    "use": [
+     "No",
+     ""
+    ]
+   },
+   "sessions": [
+    [
+     "Lead",
+     "sample-lead-2"
+    ]
+   ],
+   "links": [
+    [
+     "PR #13",
+     "https://github.com/acme/api/pull/13"
+    ]
+   ],
+   "rounds": [
+    {
+     "round": "1",
+     "found": "The retry example used the wrong header.",
+     "built": [
+      "Sol 6.2",
+      "sample-builder-3"
+     ],
+     "reviewed": [
+      "Opus 5.6",
+      "sample-critic-3"
+     ],
+     "score": "8/10"
+    }
+   ]
+  },
+  {
+   "id": "3",
+   "task": "Choose limits for big clients",
+   "status": "Needs you",
+   "asked": "Higher limits for a few large clients.",
+   "result": "Three options are ready, with the cost of each.",
+   "left": "Your choice between the three options.",
+   "steps": {
+    "local": [
+     "Yes",
+     "Options written"
+    ]
+   },
+   "sessions": [
+    [
+     "This thread",
+     "sample-main"
+    ]
+   ]
+  },
+  {
+   "id": "4",
+   "task": "Load test",
+   "status": "Not started",
+   "asked": "Check the limits under heavy use.",
+   "left": "Starts when the limits for big clients are set."
+  }
+ ],
+ "extra": [
+  {
+   "id": "A",
+   "task": "Fix a flaky clock test",
+   "status": "Done",
+   "branch": "main",
+   "built": "Opus 5.6",
+   "reviewed": "Sol 6.2",
+   "score": "9/10",
+   "why": "It failed at random and blocked the checks for task 1.",
+   "result": "The test no longer depends on the real clock.",
+   "steps": {
+    "local": [
+     "Yes",
+     ""
+    ],
+    "feature": [
+     "Merged",
+     "feat/limiter"
+    ],
+    "pr": [
+     "Merged",
+     "PR #12",
+     "https://github.com/acme/api/pull/12"
+    ],
+    "main": [
+     "Yes",
+     "Checks pass"
+    ],
+    "use": [
+     "Not needed",
+     ""
+    ]
+   }
+  }
+ ],
+ "team": [
+  {
+   "task": "1",
+   "name": "Limiter",
+   "model": "Sonnet 5.6",
+   "status": "Done",
+   "thread": "sample-lead-1"
+  },
+  {
+   "task": "2",
+   "name": "Docs",
+   "model": "Terra 6.1",
+   "status": "Working",
+   "thread": "sample-lead-2"
+  }
+ ],
+ "env": "sample-environment",
+ "latest": "The limiter is merged. The docs are in review."
 }

@@ -120,10 +120,9 @@ The host supports direct spawns only.
   [skill](skills/orchestrate/SKILL.md#add-on-b-t3-code-delegation).
   Use both add-ons if you want T3 to carry out usage-based provider choices.
 
-- **C · Live dashboard.** With Add-on B, ask for the dashboard. L0 starts a
-  cheap, read-only watcher thread that shows the whole request as one card,
-  every 15 minutes while work runs and every 60 minutes while it waits on you.
-  See [Live dashboard](#live-dashboard).
+- **C · Task dashboard.** Ask to follow the work on one card. The manager keeps
+  a small task file and draws the card in your own thread when something
+  changes. See [Task dashboard](#task-dashboard).
 
 Edit the [model table](skills/orchestrate/references/models.md) to match
 your available models. It names variants (Opus, Sonnet, Sol, Terra), and the
@@ -132,54 +131,41 @@ aliases, the host decides the version. Name a version in your request to use
 that one, if your host can set exact versions. Add any models you want the
 skill to rule out.
 
-## Live dashboard
+## Task dashboard
 
-Add-on C starts one read-only watcher thread per request. It reads only the
-threads that changed since its last tick, checks branches and PRs with
-read-only git and gh, and draws one card. Everything starts collapsed under a
-one-glance summary:
+With Add-on C, L0 draws one card of all your tasks in the thread you are
+already in. It needs Node.js 22 or newer.
 
-- **Hero:** a ring of asked items done, running and done agent counts, the
-  elapsed clock, a PR chip with CI state, and a ⚑ count of things that need you.
-- **Pipeline:** Local -> Feature -> Staging -> Main, with a count at each stop.
-- **Asked:** each thing you asked, with status and links, plus drift chips:
-  "＋" for work done but not asked, "−" for asked work that was dropped or blocked.
-- **Needs you, Team, Recent:** approvals and decisions only you can make (a
-  thread waiting for your answer shows up here on its own, and so does "Push
-  main" when work is merged only into your local main, until you push it or
-  say you will not); leads and their
-  builders and critics with rounds, scores, commits and tests; a short event log.
+![Sample task card with every row closed](docs/dashboard-sample.png)
 
-Every part is clickable: strip segments, counts, ring, clock, ⚑, pipeline
-stops, PR and branch chips, and thread rows. The watcher ticks every 15 minutes
-while agents or CI run and every 60 minutes while only you or PR reviews are
-pending. It watches the PRs for events but never fixes or merges anything. It
-ends with a "Done" card only when everything asked is done or dropped, the work
-is on main, no agent or CI is running and nothing needs you.
+- **At the top:** the project name, how long it has been open, total agent
+  time, agents used, tasks done, and how many need you.
+- **Tasks:** what you asked for, then extra work with the reason for it. Each
+  row shows the status, branch, builder, reviewer, and score.
+- **An open row:** what you asked, the result, how far it got (local, feature
+  branch, pull request, main, in use), what is left, links to its sessions, and
+  each review round.
+- **Under the card:** a short reply with what changed, numbered questions for
+  you, and a recommendation. Answer by number.
 
-![Sample dashboard card, collapsed](docs/dashboard-sample.png)
+![Sample task card with one row open](docs/dashboard-sample-open.png)
 
-![Sample dashboard card with every section open](docs/dashboard-sample-open.png)
+The card is redrawn at most once per turn, and only when a task changed. There
+is no background thread and no schedule. Tasks are never deleted, renamed, or
+renumbered unless you ask, and the script refuses an update that would do so.
 
-[Open the sample](docs/dashboard-sample.html) (browser build, follows your
-light or dark theme) or the [approved mockup](docs/dashboard-mockup.html).
-In T3 the card uses the app theme and grows when you open a section; only the
-newest card in the thread is current.
-
-The renderer is a dependency-free script with small commands:
+The task file is stored in `~/.agents/orchestrate/tasks/` on your machine.
+Agent time and count come from T3 Code's local records, read-only. If those are
+not available, the card leaves them out. Without T3 Code, the script writes a
+page for your browser:
 
 ```sh
-D=skills/orchestrate/scripts/dashboard.mjs
-node $D changed --state s.json --threads list.json --root <id> --since <iso>  # which threads moved
-node $D merge   --state s.json --patch patch.json                          # add facts
-node $D stages  --repo . --branches feat/a,feat/b                          # Local/Feature/Staging/Main
-node $D render  --state s.json --out card.html                             # draw; prints end, why, cadence
-node $D render  model.json --standalone --out card.html                    # without T3
+node skills/orchestrate/scripts/dashboard.mjs render --file docs/dashboard-sample.json --standalone --out card.html
 ```
 
-`--standalone` adds a page background, a live clock and a 30-second refresh.
-The model, end rule and the watcher's prompts are in
-[dashboard.md](skills/orchestrate/references/dashboard.md).
+The commands and the data shape are in
+[dashboard.md](skills/orchestrate/references/dashboard.md). The samples use
+made-up data.
 
 ## When to use it
 
