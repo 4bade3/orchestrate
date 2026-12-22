@@ -99,7 +99,8 @@ adding context, raising effort to high, or assigning a new task lead where
 nested spawns are supported.
 
 Report each task's outcome, final score if reviewed, rounds run, provider
-blocks, and any action that needs the user.
+blocks, and any action that needs the user. With Add-on C, the card and its
+reply format cover this; add only the provider blocks.
 
 ## Add-on A: usage routing
 
@@ -149,3 +150,33 @@ Use a stable, unique `clientRequestId` per delegation. Save the returned
 task ID, follow the tool's `next` instruction, and cancel through
 `task_cancel` when needed. Use the task tools for delegates and keep
 top-level threads for user work.
+
+## Add-on C: task dashboard
+
+Enable this with Add-on B, or when the user wants to follow the work on one
+card. It needs Node.js 22 or newer.
+
+L0 draws one card of all tasks in the user's own thread and answers under it.
+Read [dashboard.md](references/dashboard.md) before you create the task file: it has the
+commands, the data shape and the no-T3 fallback.
+
+- **Start:** create the task file when a request first produces or changes
+  work, before the first spawn. Skip it for plain questions, lookups and chat.
+  Name the project once and keep the name. Append later requests.
+- **Never delete, rename or renumber a task unless the user explicitly asks.**
+  Only state and details change.
+- **Redraw** with `html_render` at most once per turn, near its end, when a
+  task's state changed: work started, a lead finished, a PR or CI event, a user
+  decision. No schedule and no polling. After compaction or a restart, read the
+  task file first.
+- Do what you notice was missed; do not show it as missed. Work the user did
+  not ask for goes under Extra with a reason.
+- Watch each open PR with `watch_pull_request` until it is merged or closed.
+  Stop tracking only when every task is done or dropped and its work is merged
+  or meant to stay local.
+- **Reply under the card:** what changed, short; "Open in T3" links only for
+  sessions that are running or need the user; "Needs you" as a numbered list,
+  one plain sentence per question with its background and task number; then your
+  recommendation and the next step. Leave out empty parts and never repeat the
+  card. The user answers by number. Pass each decision on in a new brief, never
+  through a `childThreadId`.

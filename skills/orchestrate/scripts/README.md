@@ -1,3 +1,11 @@
+# Scripts
+
+- `usage-gate.mjs` picks a provider by usage (Add-on A). See below.
+- `dashboard.mjs` stores, checks, and draws the task card (Add-on C). See
+  [dashboard.md](../references/dashboard.md) for its commands and data shape.
+  It needs Node.js 22 or newer and has no dependencies. Agent time and count
+  need `node:sqlite` and T3 Code's local records, and are left out without them.
+
 # Usage gate
 
 The usage gate routes work between Claude and Codex using local quota
@@ -114,8 +122,9 @@ spaces, quote the script path inside the command string. See the
 From the repository root:
 
 ```sh
-node --test skills/orchestrate/scripts/usage-gate.test.mjs
+node --test "skills/orchestrate/scripts/*.test.mjs"
 ```
 
-The tests use temporary fixtures for routing, stale or rejected samples,
+The dashboard tests use a temporary home folder and a small made-up database.
+The usage gate tests use temporary fixtures for routing, stale or rejected samples,
 log parsing, symlink handling, and hook output.

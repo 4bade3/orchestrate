@@ -120,12 +120,52 @@ The host supports direct spawns only.
   [skill](skills/orchestrate/SKILL.md#add-on-b-t3-code-delegation).
   Use both add-ons if you want T3 to carry out usage-based provider choices.
 
+- **C · Task dashboard.** Ask to follow the work on one card. The manager keeps
+  a small task file and draws the card in your own thread when something
+  changes. See [Task dashboard](#task-dashboard).
+
 Edit the [model table](skills/orchestrate/references/models.md) to match
 your available models. It names variants (Opus, Sonnet, Sol, Terra), and the
 agent uses the newest version of each that it can find. If a tool takes only
 aliases, the host decides the version. Name a version in your request to use
 that one, if your host can set exact versions. Add any models you want the
 skill to rule out.
+
+## Task dashboard
+
+With Add-on C, L0 draws one card of all your tasks in the thread you are
+already in. It needs Node.js 22 or newer.
+
+![Sample task card with every row closed](docs/dashboard-sample.png)
+
+- **At the top:** the project name, how long it has been open, total agent
+  time, agents used, tasks done, and how many need you.
+- **Tasks:** what you asked for, then extra work with the reason for it. Each
+  row shows the status, branch, builder, reviewer, and score.
+- **An open row:** what you asked, the result, how far it got (local, feature
+  branch, pull request, main, in use), what is left, links to its sessions, and
+  each review round.
+- **Under the card:** a short reply with what changed, numbered questions for
+  you, and a recommendation. Answer by number.
+
+![Sample task card with one row open](docs/dashboard-sample-open.png)
+
+The card is redrawn at most once per turn, and only when a task changed. There
+is no background thread and no schedule. Tasks are never deleted, renamed, or
+renumbered unless you ask, and the script refuses an update that would do so.
+
+The task file is stored in `~/.agents/orchestrate/tasks/` on your machine.
+Agent time and count come from T3 Code's local records, read-only. If those are
+not available, the card leaves them out. Without T3 Code, the script writes a
+page for your browser:
+
+```sh
+node skills/orchestrate/scripts/dashboard.mjs render --file docs/dashboard-sample.json --standalone --out card.html
+```
+
+The commands and the data shape are in
+[dashboard.md](skills/orchestrate/references/dashboard.md). The samples use
+made-up data.
 
 ## When to use it
 
@@ -160,7 +200,7 @@ skills/orchestrate/
 ├── SKILL.md              # Workflow and optional add-ons
 ├── agents/openai.yaml    # Codex display metadata
 ├── references/           # Brief templates and editable model defaults
-└── scripts/              # Offline usage gate, tests, and setup guide
+└── scripts/              # Usage gate, dashboard renderer, tests, and setup guide
 .claude-plugin/           # Claude Code plugin and marketplace manifests
 scripts/                  # Skill validator and tests
 docs/research.md          # Sourced notes on skill repo layouts and registration

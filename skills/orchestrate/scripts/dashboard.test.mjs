@@ -1,0 +1,365 @@
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { applyPatch, duration, escape, fileName, init, load, main, readTimes, render, safeUrl, threadId, threadUrl, update } from './dashboard.mjs';
+
+const script = fileURLToPath(new URL('./dashboard.mjs', import.meta.url));
+const sqlite = process.getBuiltinModule('node:sqlite');
+const ENV = 'env-1';
+
+function setup(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'dashboard-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'tasks', 'root.json');
+  init(file, { project: 'Demo', thread: 'root', now: new Date('2026-01-01T00:00:00Z') });
+  const set = patch => update(file, data => applyPatch(data, patch));
+  return { dir, file, set };
+}
+
+// A child process that sees neither the real home folder nor the real T3 data.
+const childEnv = (dir, extra) => ({ PATH: process.env.PATH, HOME: dir, USERPROFILE: dir, T3CODE_HOME: join(dir, 't3'), ...extra });
+const cli = (dir, args, { input = '', ...extra } = {}) => spawnSync(process.execPath, [script, ...args],
+  { encoding: 'utf8', input, env: childEnv(dir, extra) });
+
+// ---- store ----
+
+test('new tasks are appended with their own numbers, and an update keeps the rest', t => {
+  const { file, set } = setup(t);
+  assert.deepEqual(set({ asked: [{ task: 'One' }, { task: 'Two' }], extra: [{ task: 'Fix', why: 'It broke' }] }), ['1', '2', 'A']);
+  assert.deepEqual(set({ asked: [{ id: '2', status: 'Working', steps: { local: ['Yes', 'Draft'] } }, { task: 'Three' }] }), ['3']);
+  set({ asked: [{ id: '2', result: 'x', steps: { pr: ['Partly', 'PR #1', 'https://example.com/1'] } }] });
+  set({ asked: [{ id: '2', result: null }] });
+  const data = load(file);
+  assert.deepEqual(data.asked.map(task => [task.id, task.task, task.status]),
+    [['1', 'One', 'Not started'], ['2', 'Two', 'Working'], ['3', 'Three', 'Not started']]);
+  assert.deepEqual(Object.keys(data.asked[1].steps), ['local', 'pr']);
+  assert.equal('result' in data.asked[1], false);
+  assert.equal(statSync(file).mode & 0o077, 0);
+  assert.deepEqual(readdirSync(join(file, '..')), ['root.json']);
+});
+
+test('extra tasks go from Z to AA', () => {
+  const data = { project: 'P', asked: [], extra: [], team: [], threads: [], next: { asked: 1, extra: 26 } };
+  assert.deepEqual(applyPatch(data, { extra: [{ task: 'a', why: 'w' }, { task: 'b', why: 'w' }] }), ['Z', 'AA']);
+});
+
+test('a task is never dropped, renamed, renumbered or moved by an update', t => {
+  const { file, set } = setup(t);
+  set({ asked: [{ task: 'One' }, { task: 'Two' }] });
+  const before = readFileSync(file, 'utf8');
+  for (const patch of [
+    { asked: [{ id: '1', task: 'Uno' }] }, { asked: [{ id: '9', status: 'Done' }] }, { extra: [{ id: '1', why: 'x' }] },
+    { asked: [{ id: '1', task: null }] }, { asked: [{ id: '1', status: null }] }, { asked: null },
+    { asked: [{ id: '1', remove: true }] }, { asked: [{ task: 'one' }] }, { project: 'Other' }, { next: { asked: 1 } },
+  ]) assert.throws(() => set(patch), Error, JSON.stringify(patch));
+  // Even a bug or a direct call cannot get past the last check.
+  assert.throws(() => update(file, data => { data.asked.pop(); }), /Refused.*task 2/);
+  assert.throws(() => update(file, data => { data.asked[0].task = 'Uno'; }), /Refused.*task 1/);
+  assert.throws(() => update(file, data => { data.asked[0].id = '7'; }), /Refused.*task 1/);
+  assert.equal(readFileSync(file, 'utf8'), before);
+});
+
+test('remove and rename need --user-asked, and a removed number is not used again', t => {
+  const { file, set } = setup(t);
+  set({ asked: [{ task: 'One' }, { task: 'Two' }], team: [{ task: '2', name: 'Lead' }] });
+  const run = (...args) => main([...args, '--file', file], { env: {} });
+  assert.throws(() => run('remove', '--id', '2'), /explicitly asked/);
+  assert.throws(() => run('rename', '--id', '1', '--task', 'Uno'), /explicitly asked/);
+  assert.throws(() => run('remove', '--id', '8', '--user-asked'), /no task 8/);
+  assert.throws(() => run('rename', '--user-asked'), /needs --id/);
+  run('remove', '--id', '2', '--user-asked');
+  run('rename', '--id', '1', '--task', 'Uno', '--user-asked');
+  run('rename', '--project', 'Demo 2', '--user-asked');
+  assert.deepEqual(set({ asked: [{ task: 'Three' }] }), ['3']);
+  const data = load(file);
+  assert.deepEqual([data.project, data.team, data.asked.map(task => task.task)], ['Demo 2', [], ['Uno', 'Three']]);
+});
+
+test('bad details are refused and nothing is written', t => {
+  const { file, set } = setup(t);
+  set({ asked: [{ task: 'One' }] });
+  const before = readFileSync(file, 'utf8');
+  const round = { round: 1, found: 'f', built: ['a', null], reviewed: ['b', 'id'], score: '8/10' };
+  for (const change of [
+    { status: 'Finished' }, { score: '11/10' }, { steps: { later: ['Yes'] } }, { steps: { pr: ['Maybe'] } }, { steps: { pr: 'Yes' } },
+    { links: [['x', 'javascript:alert(1)']] }, { links: ['x'] }, { sessions: [['x', 4]] }, { asked: '' }, { built: 5 },
+    { rounds: [{ ...round, score: undefined }] }, { rounds: [{ round: 1 }] }, { rounds: 'none' }, { rounds: [null] },
+  ]) assert.throws(() => set({ asked: [{ id: '1', ...change }] }), Error, JSON.stringify(change));
+  for (const patch of [[], { extra: [{ task: 'No reason' }] }, { asked: [{ status: 'Done' }] }, { asked: ['x'] },
+    { team: [{ name: 'x' }] }, { team: [{ name: 'x', task: '5' }] }]) assert.throws(() => set(patch));
+  assert.equal(readFileSync(file, 'utf8'), before);
+  set({ asked: [{ id: '1', rounds: [{ group: 'Run 1' }, round] }] });
+  assert.equal(load(file).asked[0].rounds[1].round, '1');
+});
+
+test('one lead can cover several tasks, and a link is not a thread id', t => {
+  const { file, set } = setup(t);
+  set({ asked: [{ task: 'One' }, { task: 'Two' }], team: [{ task: '1,2', name: 'Lead', thread: 'l1' }] });
+  assert.equal(load(file).team[0].task, '1, 2');
+  for (const patch of [{ team: [{ thread: 'l1', task: '1, 9' }] }, { team: [{ thread: 'l1', task: ',' }] },
+    { team: [{ name: 'y', task: '9' }] }]) assert.throws(() => set(patch), /no task/);
+  const link = 't3-thread://v2/env/abc';
+  for (const patch of [{ team: [{ task: '1', name: 'x', thread: link }] }, { threads: [`[T](${link})`] },
+    { asked: [{ id: '1', sessions: [['Lead', 'https://app.t3.codes/threads/a/b']] }] }]) {
+    assert.throws(() => set(patch), /not its link/);
+  }
+  main(['remove', '--id', '1', '--user-asked', '--file', file], { env: {} });
+  assert.equal(load(file).team[0].task, '2');
+});
+
+test('team rows are matched by thread, and extra threads add up', t => {
+  const { file, set } = setup(t);
+  set({ asked: [{ task: 'One' }], team: [{ task: '1', name: 'Lead', thread: 'l1', status: 'Working' }], threads: ['b'], latest: 'x' });
+  set({ team: [{ thread: 'l1', status: 'Done', model: null }], threads: ['b', 'c'], env: 'e' });
+  const data = load(file);
+  assert.deepEqual(data.team, [{ task: '1', name: 'Lead', thread: 'l1', status: 'Done' }]);
+  assert.deepEqual(data.threads, ['b', 'c']);
+});
+
+test('a damaged, foreign or missing file is reported and never overwritten', t => {
+  const { dir, file, set } = setup(t);
+  const task = { id: '1', task: 'x', status: 'Done' };
+  const good = JSON.parse(readFileSync(file, 'utf8'));
+  for (const source of ['{"asked": [', '', '[]', '{}', JSON.stringify({ ...good, asked: [task, task] }),
+    JSON.stringify({ ...good, opened: 'soon' }), JSON.stringify({ ...good, next: {} }),
+    JSON.stringify({ ...good, asked: [{ id: '1' }] })]) {
+    writeFileSync(file, source);
+    assert.throws(() => set({ latest: 'x' }), /damaged and was left/);
+    assert.throws(() => init(file, { project: 'Demo', thread: 'root' }), /damaged and was left/);
+    assert.equal(readFileSync(file, 'utf8'), source);
+  }
+  assert.throws(() => load(join(dir, 'none.json')), /Run init first/);
+  assert.throws(() => load(dir), /left as it is/);
+});
+
+test('init keeps an existing file, its name and its owner', t => {
+  const { file, set } = setup(t);
+  set({ asked: [{ task: 'One' }] });
+  assert.equal(init(file, { project: 'Demo', thread: 'root' }), false);
+  assert.throws(() => init(file, { project: 'New name', thread: 'root' }), /Keep that name/);
+  assert.throws(() => init(file, { project: 'Demo', thread: 'other' }), /another thread/);
+  assert.equal(load(file).asked.length, 1);
+});
+
+test('a held lock stops a write instead of being taken over', t => {
+  const { file } = setup(t);
+  mkdirSync(`${file}.lock`);
+  assert.throws(() => update(file, () => {}, { waitMs: 30 }), /held by another writer/);
+  assert.ok(existsSync(`${file}.lock`));
+});
+
+test('writes at the same time lose no task', async t => {
+  const { dir, file } = setup(t);
+  const count = 12;
+  const codes = await Promise.all(Array.from({ length: count }, (_, i) => new Promise(done => {
+    const child = spawn(process.execPath, [script, 'set', '--file', file], { env: childEnv(dir), stdio: ['pipe', 'ignore', 'inherit'] });
+    child.on('close', done);
+    child.stdin.end(JSON.stringify({ asked: [{ task: `Task ${i}` }] }));
+  })));
+  assert.deepEqual(codes, Array(count).fill(0));
+  const { asked } = load(file);
+  assert.deepEqual(asked.map(task => task.id), Array.from({ length: count }, (_, i) => String(i + 1)));
+  assert.equal(new Set(asked.map(task => task.task)).size, count);
+});
+
+test('thread ids become safe file names that never collide', () => {
+  assert.equal(fileName('4c4b-0a'), '4c4b-0a.json');
+  const ids = ['thread:a%3Ab', 'thread:a%3AB', 'thread:a-3ab', '../../etc/x', 'ABC', 'abc', '..', 'x'.repeat(400), 'é'];
+  const files = ids.map(fileName);
+  assert.equal(new Set(files.map(name => name.toLowerCase())).size, ids.length);
+  for (const name of files) assert.match(name, /^[a-z0-9_-]{1,100}\.json$/);
+  assert.equal(threadId({ T3CODE_THREAD_ID: 'a', CODEX_THREAD_ID: 'b' }), 'a');
+  assert.equal(threadId({ CLAUDE_CODE_SESSION_ID: 'c' }), 'c');
+  assert.equal(threadId({}), null);
+});
+
+// ---- links, text and times ----
+
+test('only plain http(s) links are allowed', () => {
+  assert.equal(safeUrl('https://example.com/a?b=1'), 'https://example.com/a?b=1');
+  for (const bad of ['t3-thread://x', 'javascript:alert(1)', ' https://example.com', 'data:text/html,x', '//example.com', 'https://', 'https://user:pw@example.com', null, 5]) {
+    assert.equal(safeUrl(bad), null, String(bad));
+  }
+  assert.equal(threadUrl('e/1', "thread:a%3Ab.c~d'"), 'https://app.t3.codes/threads/e%2F1/thread%3Aa%253Ab%2Ec%7Ed%27');
+  assert.equal(threadUrl(null, 'x'), null);
+  assert.equal(threadUrl('e', null), null);
+});
+
+test('durations use the three largest units', () => {
+  assert.equal(duration(0), '0s');
+  assert.equal(duration(-5), '0s');
+  assert.equal(duration(59.9), '59s');
+  assert.equal(duration(3600), '1h');
+  assert.equal(duration(90061), '1d 1h 1m');
+  assert.equal(duration(604800 + 1), '1w 1s');
+  assert.equal(duration(4380, 2), '1h 13m');
+});
+
+function database(t, { index = true } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'dashboard-db-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'statev2.sqlite');
+  const db = new sqlite.DatabaseSync(path);
+  const P = 'orchestration_v2_projection_';
+  db.exec(`CREATE TABLE ${P}threads (thread_id TEXT PRIMARY KEY, created_at TEXT, payload_json TEXT);
+    CREATE TABLE ${P}provider_turns (thread_id TEXT, started_at TEXT, completed_at TEXT);
+    CREATE TABLE ${P}subagents (child_thread_id TEXT, started_at TEXT, completed_at TEXT);
+    CREATE INDEX a ON ${P}provider_turns(thread_id); CREATE INDEX b ON ${P}subagents(child_thread_id);`);
+  if (index) db.exec(`CREATE INDEX c ON ${P}threads(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.rootThreadId') END)`);
+  const thread = (id, root) => db.prepare(`INSERT INTO ${P}threads VALUES (?, '2026-01-01T00:00:00Z', ?)`).run(id, JSON.stringify({ lineage: { rootThreadId: root } }));
+  const add = (table, id, from, to) => db.prepare(`INSERT INTO ${P}${table} VALUES (?, ?, ?)`).run(id, from, to);
+  for (const [id, root] of [['root', 'root'], ['lead', 'root'], ['native', 'root'], ['other', 'other'], ['child', 'other'], ['stranger', 'stranger']]) thread(id, root);
+  const at = minute => `2026-01-01T01:${String(minute).padStart(2, '0')}:00Z`;
+  add('provider_turns', 'root', at(0), at(1));
+  add('provider_turns', 'lead', at(0), at(2));
+  add('provider_turns', 'lead', at(10), at(11));
+  add('provider_turns', 'lead', null, null);
+  add('subagents', 'lead', at(0), at(50)); // has turns, so this span is not counted
+  add('subagents', 'native', at(3), at(7));
+  add('provider_turns', 'child', at(0), at(5));
+  add('provider_turns', 'stranger', at(0), at(59));
+  db.close();
+  return path;
+}
+
+test('times add up every turn under the root threads', { skip: !sqlite }, t => {
+  const path = database(t);
+  const data = { thread: 'root', threads: [], team: [{ thread: 'lead' }, { name: 'no thread' }] };
+  const one = readTimes(data, path);
+  assert.deepEqual([one.opened, Math.round(one.seconds), one.agents], ['2026-01-01T00:00:00Z', 8 * 60, 2]);
+  assert.equal(Math.round(one.leads.get('lead')), 11 * 60);
+  const two = readTimes({ ...data, threads: ['other', 'root'] }, path);
+  assert.deepEqual([Math.round(two.seconds), two.agents], [13 * 60, 3]);
+});
+
+test('times are left out when T3 data is missing, changed, slow to read or unavailable', { skip: !sqlite }, t => {
+  const data = { thread: 'root', threads: [], team: [] };
+  const path = database(t);
+  assert.equal(readTimes(data, join(path, '..', 'none.sqlite')), null);
+  assert.ok(!existsSync(join(path, '..', 'none.sqlite')));
+  assert.equal(readTimes({ ...data, thread: 'unknown' }, path), null);
+  assert.equal(readTimes(data, database(t, { index: false })), null);
+  const broken = join(path, '..', 'broken.sqlite');
+  writeFileSync(broken, 'not a database');
+  assert.equal(readTimes(data, broken), null);
+  t.mock.method(process, 'getBuiltinModule', () => undefined);
+  assert.equal(readTimes(data, path), null);
+});
+
+// ---- drawing ----
+
+const NOW = new Date('2026-01-01T01:02:03Z');
+
+test('the card counts asked tasks, and shows both groups, the team and the latest line', t => {
+  const { file, set } = setup(t);
+  set({
+    asked: [{ task: 'One', status: 'Done', branch: 'main', score: '9/10', built: 'M1' }, { task: 'Two', status: 'Needs you', branch: 'feat/x' },
+      { task: 'Three', status: 'Dropped' }],
+    extra: [{ task: 'More', why: 'It broke', status: 'Needs you' }],
+    team: [{ task: '1', name: 'Lead', thread: 'lead', model: 'M1', status: 'Done' }], latest: 'News',
+  });
+  const times = { opened: '2026-01-01T00:00:00Z', seconds: 61, agents: 4, leads: new Map([['lead', 95]]) };
+  const { html, height } = render(load(file), { env: ENV, times, now: NOW });
+  for (const part of ['<b>1 of 2</b>', '<b class="you">2</b>', '>1h 2m 3s</b>', '<b>1m 1s</b>', '<b>4</b>', 'You asked for', 'not something you asked for',
+    '<dt>Why</dt><dd>It broke</dd>', '<span class="n">1m</span>', 'Team <span>1 lead</span>', '<b>Latest:</b> News', 'width:50%']) assert.ok(html.includes(part), part);
+  assert.ok(!/<details[^>]* open/.test(html));
+  assert.ok(height > 300 && height < 700);
+});
+
+test('without T3 records the card still draws and leaves those stats out', t => {
+  const { file } = setup(t);
+  const { html, height } = render(load(file), { now: NOW });
+  for (const part of ['Total agent time', 'Agents used', 'You asked for', 'Team <span>', 'Latest:', 'NaN', 'undefined']) assert.ok(!html.includes(part), part);
+  assert.ok(html.includes('Open for') && html.includes('>1h 2m 3s</b>') && html.includes('0 of 0'));
+  assert.ok(height >= 80);
+});
+
+test('sessions link to T3, except this thread and sessions with no known address', t => {
+  const { file, set } = setup(t);
+  set({ asked: [{ task: 'One', how: 'Fast', sessions: [['Mine', 'root'], ['Lead', 'thread:l1']], links: [['PR #1', 'https://example.com/1']],
+    steps: { pr: ['Merged', 'PR #1', 'https://example.com/1'], main: ['Yes', 'Checks pass'] },
+    rounds: [{ group: 'Run 1' }, { round: 1, found: 'Bug', built: ['M1', 'root'], reviewed: ['M2', 'thread:c1'], score: '7/10' },
+      { round: 2, found: 'Passed', built: ['M1', null], reviewed: ['M2', 'thread:c2'], score: '9/10' }] }] });
+  const data = load(file);
+  const { html } = render(data, { env: ENV, open: ['1'] });
+  assert.ok(html.includes('Built in this thread') && !html.includes('Mine'));
+  assert.ok(html.includes('href="https://app.t3.codes/threads/env-1/thread%3Al1"'));
+  assert.ok(html.includes('<span class="pn">M1</span>') && html.includes('2 rounds, last score 9/10'));
+  assert.ok(html.includes('<p>Fast</p>') && !html.includes('<dt>How</dt>'));
+  assert.equal(html.match(/<details[^>]* open/g).length, 2);
+  assert.equal(html.match(/class="st /g).length, 5);
+  const plain = render(data).html;
+  assert.ok(!plain.includes('app.t3.codes') && plain.includes('<span class="here">Lead</span>'));
+  assert.ok(!/href="(?!https?:)/.test(html + plain));
+});
+
+test('all text is escaped, and a bad link in memory is drawn as text', () => {
+  const evil = '"><script>alert(1)</script>\'&';
+  assert.equal(escape(evil), '&#34;&#62;&#60;script&#62;alert(1)&#60;/script&#62;&#39;&#38;');
+  const task = { id: evil, task: evil, status: evil, branch: evil, built: evil, reviewed: evil, score: evil, asked: evil, result: evil, how: evil, left: evil,
+    steps: { local: [evil, evil, 't3-thread://x'] }, sessions: [[evil, evil]], links: [[evil, 'javascript:x']],
+    rounds: [{ group: evil }, { round: evil, found: evil, built: [evil, evil], reviewed: [evil, null], score: evil }] };
+  const data = { project: evil, thread: 'root', opened: NOW.toISOString(), latest: evil, asked: [task], extra: [{ ...task, why: evil }],
+    team: [{ task: evil, name: evil, model: evil, status: evil, thread: evil }] };
+  const { html } = render(data, { env: evil, now: NOW });
+  assert.equal(html.match(/<script/g).length, 1);
+  assert.ok(!html.includes('alert(1)</script>') && !html.includes('t3-thread:') && !html.includes('javascript:'));
+});
+
+// ---- command line ----
+
+test('the commands work end to end from the thread id alone', t => {
+  const { dir } = setup(t);
+  mkdirSync(join(dir, 't3', 'userdata'), { recursive: true });
+  writeFileSync(join(dir, 't3', 'userdata', 'environment-id'), `${ENV}\n`);
+  const env = { T3CODE_THREAD_ID: 'thread:Main%3A1' };
+  const run = (args, input) => {
+    const result = cli(dir, args, { ...env, input });
+    assert.equal(result.stderr, '');
+    return JSON.parse(result.stdout);
+  };
+  const { file, created } = run(['init', '--project', 'Demo']);
+  assert.ok(created && file.startsWith(join(dir, '.agents', 'orchestrate', 'tasks')));
+  assert.deepEqual(run(['set'], '{"asked":[{"task":"One","sessions":[["Lead","l1"]]}]}').added, ['1']);
+  const patch = join(dir, 'patch.json');
+  writeFileSync(patch, '{"asked":[{"id":"1","status":"Done"}]}');
+  run(['set', patch]);
+  assert.equal(run(['show']).asked[0].status, 'Done');
+  const card = run(['render', '--standalone', '--open', 'all']);
+  const html = readFileSync(card.out, 'utf8');
+  assert.ok(html.includes(`/threads/${ENV}/l1`) && html.includes('--background:#fff') && card.height >= 80);
+  assert.equal(card.title, 'Demo');
+  assert.ok(run(['render', '--out', join(dir, 'x.html')]).out.endsWith('x.html'));
+  const other = cli(dir, ['show'], { T3CODE_THREAD_ID: 'thread:main%3a1' });
+  assert.equal(other.status, 1);
+  assert.match(other.stderr, /Run init first/);
+});
+
+test('without any thread id, init makes one and later commands ask for it', t => {
+  const { dir } = setup(t);
+  const { thread } = JSON.parse(cli(dir, ['init', '--project', 'Offline']).stdout);
+  writeFileSync(join(dir, '.agents', 'orchestrate', 'tasks', 'bad.json'), '{');
+  const lost = cli(dir, ['show']);
+  assert.equal(lost.status, 1);
+  assert.ok(lost.stderr.includes(`--thread ${thread}  (Offline)`) && lost.stderr.includes('bad.json (damaged)'));
+  assert.equal(JSON.parse(cli(dir, ['show', '--thread', thread]).stdout).project, 'Offline');
+});
+
+test('bad commands fail with a short message, also through a symlink', t => {
+  const { dir, file } = setup(t);
+  assert.throws(() => main(['show'], { env: {} }), /No thread id/);
+  assert.throws(() => main(['draw', '--file', file], { env: {} }), /Commands:/);
+  assert.throws(() => main(['show', '--nope'], { env: {} }), /not a known option/);
+  assert.throws(() => main(['show', '--file'], { env: {} }), /value is missing/);
+  assert.throws(() => main(['set', '--file', file], { env: {}, stdin: () => '{' }), /not valid JSON/);
+  assert.throws(() => main(['render', '--file', file, '--out', file], { env: {} }), /must not be the task file/);
+  const linked = join(dir, 'linked.mjs');
+  symlinkSync(script, linked);
+  const result = spawnSync(process.execPath, [linked, 'draw', '--file', file], { encoding: 'utf8', env: childEnv(dir) });
+  assert.deepEqual([result.status, result.stdout], [1, '']);
+  assert.match(result.stderr, /^Commands:/);
+});

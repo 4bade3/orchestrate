@@ -5,6 +5,15 @@ and [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Add-on C, a task dashboard. The manager draws one card of all tasks in the
+  user's own thread when something changes, with a fixed reply format under it.
+- `dashboard.mjs`, a dependency-free script that stores the tasks in one file
+  per thread, checks every update, and draws the card. It refuses to drop,
+  rename, or renumber a task unless the user asked.
+- Task leads return their review rounds as a short JSON list.
+
 ### Changed
 
 - The model table names variants (Opus, Sonnet, Sol, Terra) instead of fixed
