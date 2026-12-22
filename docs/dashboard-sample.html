@@ -52,8 +52,8 @@ details[open]>summary>.car{transform:rotate(90deg)}
 a.row:hover{background:var(--sec)}
 .go{color:var(--mut);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:45%}
 a.row:hover .go{color:var(--fg)}
-.mini{display:flex;gap:2px;width:84px;flex:none}
-.mini i{flex:1;height:6px;border-radius:2px;background:var(--ok)}
+.mini{display:flex;gap:2px;max-width:84px;overflow:hidden;flex:none}
+.mini i{flex:0 1 auto;width:12px;min-width:2px;height:6px;border-radius:2px;background:var(--ok)}
 .mini i.run{background:var(--run)}.mini i.wait{background:var(--wait)}.mini i.bad{background:var(--bad)}.mini i.off{background:var(--sec)}
 .od details details{border-top:none}
 .od details details summary{padding:5px 4px}
@@ -69,7 +69,7 @@ a.row:hover .go{color:var(--fg)}
 .tm{color:var(--mut);white-space:nowrap}
 .flash{animation:f 1.2s}
 @keyframes f{0%,40%{background:color-mix(in srgb,var(--run) 22%,transparent)}100%{background:transparent}}
-@media(max-width:480px){.stop{gap:4px;padding:3px 7px 3px 6px}.stop .nm{font-size:10px}.mini{width:48px}.hide-s{display:none}}
+@media(max-width:480px){.stop{gap:4px;padding:3px 7px 3px 6px}.stop .nm{font-size:10px}.mini{max-width:48px}.hide-s{display:none}}
 @media(max-width:360px){.stop .nm{display:none}}
 @media(prefers-reduced-motion:reduce){.d.run{animation:none}.flash{animation:none}}
 

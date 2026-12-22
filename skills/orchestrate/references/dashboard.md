@@ -15,7 +15,7 @@ pipeline, the end condition and the cadence.
 { title, now?, since?, rootThreadId?, final?,
   objectives: [{ id, title, short?, status, stage?, note?, links: [LINK] }],
       status: done | running | waiting | dropped | blocked | todo
-  drift: { added: [{ title, href? }], dropped: [{ title, href? }] },
+  drift: { added: [{ id, title, href? }], dropped: [{ id, title, href? }] },
   where: [{ id, label, stage, branch?, href?, detail?, settled?, closed? }],
       stage: local | feature | staging | main
   needsYou: [{ id, kind, title, href?, branch?, icon? }],
@@ -41,7 +41,12 @@ LINK = { kind: thread | branch | pr | ci | url, label, href?, state? }
 - `settled: true` marks work that is meant to stay where it is (for example
   local-only files). `closed: true` marks a branch whose PR was closed.
 - hrefs are kept only for `http(s)://` and `t3-thread://`; everything else is
-  drawn as plain text. All text is escaped.
+  drawn as plain text. All text is escaped. Any href may also be a markdown
+  link `[Title](url)`, the form `t3_thread_list` gives in `link`: the script
+  takes the url out of it.
+- A thread with `waitingForInput` adds its own Needs-you row (id
+  `input:<threadId>`, links to the thread) and drops it once answered; it
+  counts as user-pending, not as running work.
 - A v1 snapshot (`{rootThreadId, title, since, threads}`) still renders: it
   becomes a model with the team from threads.
 
@@ -66,7 +71,8 @@ card grows when a section is opened.
 
 `done` (the final "Done" card) needs two `end:true` renders in a row.
 `cadenceMs` is 900000 (15 min) while an agent or CI runs, 3600000 (60 min)
-when only the user or PR reviews are pending, and 0 when done. When only
+when only the user or PR reviews are pending (a thread waiting for the user's
+input, and leads that only wait on it, count as pending), and 0 when done. When only
 Needs you items remain the watcher keeps going at 60 min; it never ends early.
 
 ## Commands
@@ -75,11 +81,11 @@ All print one JSON line. `S` is the state file.
 
 | Command | Does |
 | --- | --- |
-| `changed --state S --threads list.json --root R --since T --title X` | Stores thread metadata; prints `{changed, fresh, root, branches}`: in-scope thread ids whose `updatedAt` moved or are new, whether the root moved, and the branches not yet on main. Logs started and finished threads to Recent. |
-| `merge --state S --patch patch.json` | Deep-merges facts. Lists merge by key (`id`, `threadId`, PR `url`, `where.id`); `"_remove": true` deletes an item; drift and Recent are unions. |
-| `render --state S --out F` | Renders; prints `{out, height, done, end, why, cadenceMs, cadenceChanged, watch, unwatch, rows}`. `watch`/`unwatch` list PR urls to (un)watch now. Add `--standalone` for a browser page, `--open` to open every section. |
+| `changed --state S --threads list.json --root R --since T --title X` | Stores thread metadata; prints `{changed, fresh, root, branches, known}`: in-scope thread ids whose `updatedAt` moved or are new, whether the root moved, the branches not yet on main, and `known = {objectives:[{id,title,status}], needsYou:[{id,title}], drift:{added:[{id,title}], dropped:[{id,title}]}}`, what the board already holds. Logs started and finished threads to Recent. |
+| `merge --state S --patch patch.json` | Deep-merges facts. Lists merge by key (`id`, `threadId`, PR `url`, `where.id`); objectives, Needs you and drift fall back to the same title and get `id` = a slug of the title when none is given; `"_remove": true` deletes an item (by id, or by title); Recent is a union. `{"watched":[url]}` / `{"unwatched":[url]}` confirm PR watch calls. |
+| `render --state S --out F` | Renders; prints `{out, height, done, end, why, cadenceMs, cadenceChanged, watch, unwatch, rows}`. `watch`/`unwatch` list PR urls to (un)watch; each url stays listed every render until `merge` confirms it. Add `--standalone` for a browser page, `--open` to open every section. |
 | `render model.json --out F` | Renders a hand-written model (no state). |
-| `stages --repo DIR --branches a,b` | Read-only git/gh: per branch, Local (uncommitted or unpushed), Feature (pushed or open PR), Staging (in `staging`/`develop`/`dev`), Main (in the default branch or PR merged). Prints `{branches, where, prs}` ready to merge. Works without gh or a remote. |
+| `stages --repo DIR --branches a,b` | Read-only git/gh: per branch, Local (uncommitted, unpushed, or a new branch with no commits of its own), Feature (pushed or open PR), Staging (in `staging`/`develop`/`dev`), Main (in the default branch, its change already in it after a squash or rebase merge, or PR merged and the remote branch gone). Prints `{branches, where, prs}` ready to merge. Works without gh or a remote. |
 | `snapshot.json --out F [--state S]` | v1 usage, unchanged. |
 
 ## The watcher thread
@@ -146,26 +152,32 @@ S = <SCRATCH>/state-<ROOT>.json
    Write <SCRATCH>/list-<ROOT>.json = {"threads":[<ROOT>'s row and every row with
    createdAt >= <SINCE>, each with only threadId, parentThreadId, title, status,
    model, createdAt, updatedAt, link, pullRequests, settled,
-   pendingBackgroundTasks, blockedOnThreadWait]}. Copy values exactly.
+   pendingBackgroundTasks, blockedOnThreadWait, waitingForInput]}. Copy values
+   exactly.
 2) Run: D changed --state S --threads <SCRATCH>/list-<ROOT>.json --root <ROOT>
-   --since <SINCE> --title "<TASK>"   It prints {changed, fresh, root, branches}.
+   --since <SINCE> --title "<TASK>"   It prints {changed, fresh, root, branches,
+   known}. known holds the objectives, needsYou and drift already on the board.
 3) If changed is empty, go to step 4. Otherwise t3_thread_read each changed id
    (view "messages", limit 20, maxCharsPerItem 1500); for <ROOT> read only user
-   messages newer than <SINCE>. From what you read, build a patch:
+   messages newer than <SINCE>. From what you read, build a patch. Reuse the
+   exact ids from known for anything already there (a new title under an old
+   id updates it); send {id, "_remove":true} for a stale or duplicate
+   objective, a resolved Needs-you item or a wrong drift entry.
    - objectives: each distinct thing the user asked in <ROOT> is one
      {id:"short-kebab", title:"<=6 words", short:"1 word", status, stage?, links}.
      status: done | running | waiting | blocked | todo; dropped only if the user
      dropped it. links: {kind:"thread", label:"L1", href:<that thread's link>},
      {kind:"branch", label:<branch>}, {kind:"pr", label:"#N", href:<PR url>}.
-   - drift.added [{title}] for finished work nobody asked for; drift.dropped
-     [{title}] for asked work that was dropped or is blocked.
+   - drift.added [{id, title}] for finished work nobody asked for;
+     drift.dropped [{id, title}] for asked work that was dropped or is blocked.
    - team [{threadId, stage?, commits?, tests? (like "48 ✓"), openFindings?,
      doing? (<=2 words), branch?}] for leads you read.
    - needsYou [{id, kind, title <=8 words, href}] for anything only the user can
      do: approve, merge, decide, log in, review a PR (kind approve | merge |
-     decision | login | review). href: the thread's link or the PR url. When an
-     item is resolved, send {id, "_remove":true}.
-   Thread hrefs are always the `link` field from step 1. Never invent an href.
+     decision | login | review). href: the thread's link or the PR url. A
+     thread waiting for input gets its own row; do not add one for it.
+   A thread href is that thread's `link` from step 1, pasted as-is (the
+   markdown form is fine). Never invent an href.
 4) For each repo dir in <REPO>, with the branches you saw in step 3 plus
    `branches` from step 2 (skip if none):
    run D stages --repo <dir> --branches <b1,b2>  and put its "where" and "prs"
@@ -177,6 +189,10 @@ S = <SCRATCH>/state-<ROOT>.json
    It prints {out, height, done, cadenceMs, cadenceChanged, watch, unwatch}.
 7) html_render({path:<out>, height:<height>, title:"<TASK>"}).
 8) watch_pull_request each url in watch; unwatch_pull_request each url in unwatch.
+   If any call succeeded, write <SCRATCH>/ack-<ROOT>.json = {"watched":[urls
+   watched now], "unwatched":[urls unwatched now]} and run
+   D merge --state S --patch <SCRATCH>/ack-<ROOT>.json  (unconfirmed urls are
+   listed again next tick).
    If cadenceChanged and cadenceMs > 0: schedule_task({scheduledTaskId:"<SID>",
    schedule:{type:"interval", everyMs:<cadenceMs>}}).
 9) If done is true: delete_scheduled_task({scheduledTaskId:"<SID>"}).

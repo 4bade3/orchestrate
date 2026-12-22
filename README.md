@@ -139,9 +139,9 @@ one-glance summary:
 - **Pipeline:** Local -> Feature -> Staging -> Main, with a count at each stop.
 - **Asked:** each thing you asked, with status and links, plus drift chips:
   "＋" for work done but not asked, "−" for asked work that was dropped or blocked.
-- **Needs you, Team, Recent:** approvals and decisions only you can make; leads
-  and their builders and critics with rounds, scores, commits and tests; a
-  short event log.
+- **Needs you, Team, Recent:** approvals and decisions only you can make (a
+  thread waiting for your answer shows up here on its own); leads and their
+  builders and critics with rounds, scores, commits and tests; a short event log.
 
 Every part is clickable: strip segments, counts, ring, clock, ⚑, pipeline
 stops, PR and branch chips, and thread rows. The watcher ticks every 15 minutes

@@ -17,6 +17,20 @@ and [Semantic Versioning](https://semver.org/).
 - New sample (`docs/dashboard-sample.*`, `docs/dashboard-sample-open.*`) and
   the approved mockup in `docs/dashboard-mockup.html`.
 
+### Fixed
+
+- Dashboard thread links work with the markdown `link` that `t3_thread_list`
+  returns (`[Title](t3-thread://...)`); unsafe urls are still dropped.
+- `changed` prints the objectives, Needs-you items and drift already on the
+  board, so each fresh watcher session reuses their ids instead of adding
+  copies; `_remove` works for all three.
+- A thread waiting for your input adds its own Needs-you row and keeps the
+  watcher at the 60-minute cadence.
+- `stages` counts squash-merged branches and merged PRs with a deleted branch as
+  Main, and a new branch with no commits as Local.
+- PR watch and unwatch calls stay listed until the watcher confirms them.
+- The Asked mini bar keeps a fixed segment width.
+
 ## [0.2.0] - Unreleased
 
 ### Added
