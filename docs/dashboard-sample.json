@@ -1,161 +1,67 @@
 {
- "rootThreadId": "l0",
- "now": 1797847200000,
- "title": "Ship rate limiting",
- "threads": [
-  {
-   "threadId": "l0",
-   "parentThreadId": null,
-   "title": "Ship rate limiting",
-   "status": "running",
-   "providerInstanceId": "claudeAgent",
-   "model": "claude-opus-5-5",
-   "createdAt": "2026-12-21T09:14:00Z",
-   "updatedAt": "2026-12-21T09:59:54Z",
-   "pullRequests": [],
-   "settled": false
+  "title": "Ship rate limiting",
+  "now": "2026-12-21T10:00:00Z",
+  "since": "2026-12-21T08:46:00Z",
+  "objectives": [
+    { "id": "limiter", "title": "Limiter middleware", "short": "Limiter", "status": "done", "stage": "main",
+      "links": [{ "kind": "pr", "label": "#41 merged", "href": "https://github.com/example-org/api/pull/41", "state": "merged" },
+                { "kind": "ci", "label": "CI ✓", "href": "https://github.com/example-org/api/pull/41/checks", "state": "pass" },
+                { "kind": "thread", "label": "L1 thread", "href": "t3-thread://thread/th-l1-api" }] },
+    { "id": "redis", "title": "Redis-backed store", "short": "Redis", "status": "running", "stage": "feature",
+      "links": [{ "kind": "branch", "label": "feat/redis-store", "href": "https://github.com/example-org/api/tree/feat/redis-store" },
+                { "kind": "pr", "label": "#42", "href": "https://github.com/example-org/api/pull/42" },
+                { "kind": "thread", "label": "L1 thread", "href": "t3-thread://thread/th-l1-redis" }] },
+    { "id": "headers", "title": "429 + Retry-After headers", "short": "Headers", "status": "done", "stage": "main",
+      "links": [{ "kind": "pr", "label": "#41 merged", "href": "https://github.com/example-org/api/pull/41", "state": "merged" }] },
+    { "id": "docs", "title": "Docs page", "short": "Docs", "status": "running", "stage": "local",
+      "links": [{ "kind": "branch", "label": "docs/rate-limits" }, { "kind": "thread", "label": "L1 thread", "href": "t3-thread://thread/th-l1-redis" }] },
+    { "id": "load", "title": "Load test at 2k rps", "short": "Load test", "status": "todo", "note": "after Redis" },
+    { "id": "admin", "title": "Admin override toggle", "short": "Admin", "status": "blocked", "note": "blocked: needs a product decision" }
+  ],
+  "drift": {
+    "added": [{ "title": "flaky clock test fix", "href": "https://github.com/example-org/api/pull/41" }],
+    "dropped": [{ "title": "admin toggle", "href": "t3-thread://thread/th-root" }]
   },
-  {
-   "threadId": "a",
-   "parentThreadId": "l0",
-   "title": "API: limiter middleware",
-   "status": "running",
-   "providerInstanceId": "claudeAgent",
-   "model": "claude-sonnet-5-5",
-   "createdAt": "2026-12-21T09:19:00Z",
-   "updatedAt": "2026-12-21T09:59:54Z",
-   "pullRequests": [],
-   "settled": false
-  },
-  {
-   "threadId": "a1",
-   "parentThreadId": "a",
-   "title": "Builder: middleware",
-   "status": "completed",
-   "providerInstanceId": "codex",
-   "model": "gpt-6.2-sol",
-   "createdAt": "2026-12-21T09:20:00Z",
-   "updatedAt": "2026-12-21T09:32:00Z",
-   "pullRequests": [],
-   "settled": true
-  },
-  {
-   "threadId": "a2",
-   "parentThreadId": "a",
-   "title": "Critic round 1 \u00b7 7/10",
-   "status": "completed",
-   "providerInstanceId": "claudeAgent",
-   "model": "claude-opus-5-5",
-   "createdAt": "2026-12-21T09:33:00Z",
-   "updatedAt": "2026-12-21T09:39:00Z",
-   "pullRequests": [],
-   "settled": true
-  },
-  {
-   "threadId": "a3",
-   "parentThreadId": "a",
-   "title": "Builder: fixes",
-   "status": "completed",
-   "providerInstanceId": "codex",
-   "model": "gpt-6.2-sol",
-   "createdAt": "2026-12-21T09:40:00Z",
-   "updatedAt": "2026-12-21T09:48:00Z",
-   "pullRequests": [],
-   "settled": true
-  },
-  {
-   "threadId": "a4",
-   "parentThreadId": "a",
-   "title": "Critic round 2 \u00b7 9/10",
-   "status": "running",
-   "providerInstanceId": "claudeAgent",
-   "model": "claude-opus-5-5",
-   "createdAt": "2026-12-21T09:49:00Z",
-   "updatedAt": "2026-12-21T09:59:54Z",
-   "pullRequests": [],
-   "settled": false
-  },
-  {
-   "threadId": "b",
-   "parentThreadId": "l0",
-   "title": "Docs and README",
-   "status": "running",
-   "providerInstanceId": "codex",
-   "model": "gpt-6.1-terra",
-   "createdAt": "2026-12-21T09:30:00Z",
-   "updatedAt": "2026-12-21T09:59:54Z",
-   "pullRequests": [],
-   "settled": false
-  },
-  {
-   "threadId": "b1",
-   "parentThreadId": "b",
-   "title": "Builder: README",
-   "status": "completed",
-   "providerInstanceId": "claudeAgent",
-   "model": "claude-opus-5-5",
-   "createdAt": "2026-12-21T09:31:00Z",
-   "updatedAt": "2026-12-21T09:40:00Z",
-   "pullRequests": [],
-   "settled": true
-  },
-  {
-   "threadId": "b2",
-   "parentThreadId": "b",
-   "title": "Critic round 1",
-   "status": "waiting",
-   "providerInstanceId": "codex",
-   "model": "gpt-6.2-sol",
-   "createdAt": "2026-12-21T09:42:00Z",
-   "updatedAt": "2026-12-21T09:59:54Z",
-   "pullRequests": [],
-   "settled": false
-  },
-  {
-   "threadId": "c",
-   "parentThreadId": "l0",
-   "title": "Config and CI",
-   "status": "completed",
-   "providerInstanceId": "codex",
-   "model": "gpt-6.1-terra",
-   "createdAt": "2026-12-21T09:16:00Z",
-   "updatedAt": "2026-12-21T09:41:00Z",
-   "pullRequests": [
-    {
-     "number": 12,
-     "state": "merged"
-    }
-   ],
-   "settled": true
-  },
-  {
-   "threadId": "c1",
-   "parentThreadId": "c",
-   "title": "Builder: CI job",
-   "status": "failed",
-   "providerInstanceId": "codex",
-   "model": "gpt-6.2-sol",
-   "createdAt": "2026-12-21T09:20:00Z",
-   "updatedAt": "2026-12-21T09:26:00Z",
-   "pullRequests": [],
-   "settled": true
-  },
-  {
-   "threadId": "c2",
-   "parentThreadId": "c",
-   "title": "Builder: CI retry",
-   "status": "completed",
-   "providerInstanceId": "codex",
-   "model": "gpt-6.2-sol",
-   "createdAt": "2026-12-21T09:27:00Z",
-   "updatedAt": "2026-12-21T09:37:00Z",
-   "pullRequests": [
-    {
-     "number": 14,
-     "state": "open"
-    }
-   ],
-   "settled": true
-  }
- ]
+  "where": [
+    { "id": "api:docs/rate-limits", "label": "Docs draft", "stage": "local", "branch": "docs/rate-limits", "detail": "docs/rate-limits · 2 unpushed" },
+    { "id": "api:feat/redis-store", "label": "Redis store", "stage": "feature", "branch": "feat/redis-store", "href": "https://github.com/example-org/api/pull/42" },
+    { "id": "api:feat/limiter", "label": "Limiter + headers", "stage": "main", "branch": "feat/limiter", "detail": "main", "href": "https://github.com/example-org/api" }
+  ],
+  "needsYou": [
+    { "id": "tier", "kind": "decision", "title": "Free-tier limit: 100 or 300 rpm?", "href": "t3-thread://thread/th-root" }
+  ],
+  "prs": [
+    { "number": 41, "url": "https://github.com/example-org/api/pull/41", "state": "merged", "ci": "pass", "review": "approved", "branch": "feat/limiter" },
+    { "number": 42, "url": "https://github.com/example-org/api/pull/42", "state": "open", "ci": "running", "review": "pending", "branch": "feat/redis-store" }
+  ],
+  "team": [
+    { "threadId": "th-l1-api", "title": "API: limiter middleware", "level": "L1", "status": "done", "stage": "main", "score": 9,
+      "createdAt": "2026-12-21T08:47:00Z", "updatedAt": "2026-12-21T09:31:00Z", "model": "claude-sonnet-5-5",
+      "rounds": [7, 8, 9], "commits": 6, "tests": "48 ✓", "openFindings": 0, "branch": "feat/limiter",
+      "branchHref": "https://github.com/example-org/api/tree/feat/limiter", "href": "t3-thread://thread/th-l1-api",
+      "links": [{ "kind": "pr", "label": "#41 merged", "href": "https://github.com/example-org/api/pull/41", "state": "merged" }],
+      "children": [
+        { "threadId": "th-b1", "title": "Builder: middleware", "status": "done", "createdAt": "2026-12-21T08:48:00Z", "updatedAt": "2026-12-21T09:02:00Z", "href": "t3-thread://thread/th-b1" },
+        { "threadId": "th-c1", "title": "Critic round 1", "status": "done", "score": 7, "createdAt": "2026-12-21T09:02:00Z", "updatedAt": "2026-12-21T09:08:00Z", "href": "t3-thread://thread/th-c1" },
+        { "threadId": "th-c2", "title": "Critic round 2", "status": "done", "score": 8, "createdAt": "2026-12-21T09:13:00Z", "updatedAt": "2026-12-21T09:19:00Z", "href": "t3-thread://thread/th-c2" },
+        { "threadId": "th-c3", "title": "Critic round 3", "status": "done", "score": 9, "createdAt": "2026-12-21T09:24:00Z", "updatedAt": "2026-12-21T09:30:00Z", "href": "t3-thread://thread/th-c3" }
+      ] },
+    { "threadId": "th-l1-redis", "title": "Redis store + docs", "level": "L1", "status": "running", "stage": "feature", "round": 2,
+      "createdAt": "2026-12-21T08:49:00Z", "model": "claude-sonnet-5-5", "rounds": [6], "commits": 4, "tests": "31 ✓", "openFindings": "2 important",
+      "doing": "fix round 2", "branch": "feat/redis-store", "branchHref": "https://github.com/example-org/api/tree/feat/redis-store",
+      "href": "t3-thread://thread/th-l1-redis",
+      "links": [{ "kind": "pr", "label": "#42", "href": "https://github.com/example-org/api/pull/42" }, { "kind": "ci", "label": "CI ◐", "href": "https://github.com/example-org/api/pull/42/checks", "state": "running" }],
+      "children": [
+        { "threadId": "th-b2", "title": "Builder: Redis store", "status": "done", "createdAt": "2026-12-21T08:50:00Z", "updatedAt": "2026-12-21T09:22:00Z", "href": "t3-thread://thread/th-b2" },
+        { "threadId": "th-c4", "title": "Critic round 1", "status": "done", "score": 6, "createdAt": "2026-12-21T09:22:00Z", "updatedAt": "2026-12-21T09:29:00Z", "href": "t3-thread://thread/th-c4" },
+        { "threadId": "th-b3", "title": "Builder: fixes + docs", "status": "running", "createdAt": "2026-12-21T09:31:00Z", "href": "t3-thread://thread/th-b3" }
+      ] }
+  ],
+  "recent": [
+    { "ts": "2026-12-21T09:52:00Z", "status": "running", "title": "PR #42 CI started", "href": "https://github.com/example-org/api/pull/42/checks" },
+    { "ts": "2026-12-21T09:44:00Z", "status": "done", "title": "PR #41 merged", "href": "https://github.com/example-org/api/pull/41" },
+    { "ts": "2026-12-21T09:30:00Z", "status": "done", "title": "Critic round 3 · 9/10", "href": "t3-thread://thread/th-c3" },
+    { "ts": "2026-12-21T09:29:00Z", "status": "done", "title": "Critic round 1 · 6/10", "href": "t3-thread://thread/th-c4" },
+    { "ts": "2026-12-21T08:47:00Z", "status": "running", "title": "▶ API: limiter middleware", "href": "t3-thread://thread/th-l1-api" }
+  ]
 }
