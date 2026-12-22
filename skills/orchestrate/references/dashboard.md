@@ -1,83 +1,201 @@
 # Live dashboard
 
-One thread per user request that shows the whole team as a single picture:
-L0 -> L1s -> L2s, each with status, elapsed time, model, round/score and PRs.
-No prose. It is an opt-in polling exception.
+One read-only watcher thread per user request. It shows everything going on for
+that request as one card with almost no words, and runs until the work is truly
+over. Everything starts collapsed under a one-glance summary; every part is
+clickable. Visual spec: `docs/dashboard-mockup.html` in the repository.
 
-## Cost choices
+## Model
 
-- Cheapest quick-read row of the model table, low effort. Pass it to
-  `t3_thread_launch` as `modelSelection:{instanceId, model, options:{effort:"low"}}`;
-  otherwise the thread inherits your model.
-- Tick every 3 minutes (`180000` ms), fresh session each tick, so no history
-  builds up. Each tick reads one page (40 threads) of this project and keeps
-  state in a file, so it stays small.
-- It only reads thread metadata. It never spawns, edits or messages work.
+`scripts/dashboard.mjs` is a deterministic renderer. The watcher writes facts;
+the script computes every count, the ring, elapsed time, summaries, the
+pipeline, the end condition and the cadence.
+
+```
+{ title, now?, since?, rootThreadId?, final?,
+  objectives: [{ id, title, short?, status, stage?, note?, links: [LINK] }],
+      status: done | running | waiting | dropped | blocked | todo
+  drift: { added: [{ title, href? }], dropped: [{ title, href? }] },
+  where: [{ id, label, stage, branch?, href?, detail?, settled?, closed? }],
+      stage: local | feature | staging | main
+  needsYou: [{ id, kind, title, href?, branch?, icon? }],
+      kind: approve | merge | decision | login | review | other
+  team: [{ threadId, title, level, status, stage?, round?, score?, createdAt?, updatedAt?,
+           elapsedMs?, model?, rounds?: [score], commits?, tests?, openFindings?, doing?,
+           branch?, branchHref?, href?, links?: [LINK], children?: [team row] }],
+      status: running | waiting | done | failed
+  recent: [{ ts, status, title, href? }],
+  prs: [{ number, url, state, ci, review, behind?, conflict?, branch? }],
+      state: open | merged | closed   ci: pass | fail | running | none
+      review: approved | changes | pending | none
+  threads?: [t3_thread_list rows] }
+LINK = { kind: thread | branch | pr | ci | url, label, href?, state? }
+```
+
+- With `threads` (the state file always has them), team rows come from the
+  thread tree under `rootThreadId` created after `since`; `team` entries then
+  only add facts by `threadId`. Critic titles "Critic round N · S/10" give
+  each lead its round, score and rounds sparkline.
+- `pipeline: { local: [...], feature: [...], ... }` is accepted as another
+  way to write `where`.
+- `settled: true` marks work that is meant to stay where it is (for example
+  local-only files). `closed: true` marks a branch whose PR was closed.
+- hrefs are kept only for `http(s)://` and `t3-thread://`; everything else is
+  drawn as plain text. All text is escaped.
+- A v1 snapshot (`{rootThreadId, title, since, threads}`) still renders: it
+  becomes a model with the team from threads.
+
+Card, top to bottom: hero (ring = objectives done/total, running/done counts,
+elapsed clock, PR chip, ⚑ count) -> Local / Feature / Staging / Main pipeline
+-> where rows -> objective strip -> Needs you -> Asked (with ＋/− drift chips)
+-> Team -> Recent. Clicks: a strip segment opens its objective, the counts open
+Team filtered, the ring opens Asked, the clock opens Recent, ⚑ opens Needs you,
+a pipeline stop opens its rows, PR and branch chips open GitHub, thread rows
+open the T3 thread. The `height` printed is the collapsed height; in T3 the
+card grows when a section is opened.
+
+## End and cadence
+
+`render` returns `end` and `why` (what is still open). `end` is true only when:
+
+- every objective is done or dropped by the user;
+- every `where` item is on main (or settled, or its PR closed) and no PR is open;
+- every agent (root included) has finished, and no review round is open;
+- no PR has CI running;
+- nothing is in Needs you.
+
+`done` (the final "Done" card) needs two `end:true` renders in a row.
+`cadenceMs` is 900000 (15 min) while an agent or CI runs, 3600000 (60 min)
+when only the user or PR reviews are pending, and 0 when done. When only
+Needs you items remain the watcher keeps going at 60 min; it never ends early.
+
+## Commands
+
+All print one JSON line. `S` is the state file.
+
+| Command | Does |
+| --- | --- |
+| `changed --state S --threads list.json --root R --since T --title X` | Stores thread metadata; prints `{changed, fresh, root, branches}`: in-scope thread ids whose `updatedAt` moved or are new, whether the root moved, and the branches not yet on main. Logs started and finished threads to Recent. |
+| `merge --state S --patch patch.json` | Deep-merges facts. Lists merge by key (`id`, `threadId`, PR `url`, `where.id`); `"_remove": true` deletes an item; drift and Recent are unions. |
+| `render --state S --out F` | Renders; prints `{out, height, done, end, why, cadenceMs, cadenceChanged, watch, unwatch, rows}`. `watch`/`unwatch` list PR urls to (un)watch now. Add `--standalone` for a browser page, `--open` to open every section. |
+| `render model.json --out F` | Renders a hand-written model (no state). |
+| `stages --repo DIR --branches a,b` | Read-only git/gh: per branch, Local (uncommitted or unpushed), Feature (pushed or open PR), Staging (in `staging`/`develop`/`dev`), Main (in the default branch or PR merged). Prints `{branches, where, prs}` ready to merge. Works without gh or a remote. |
+| `snapshot.json --out F [--state S]` | v1 usage, unchanged. |
+
+## The watcher thread
+
+It is an L2-like reader and the one allowed polling exception.
+
+- Never spawns, never edits work, never messages other threads, never merges,
+  fixes or replies on PRs. It reads and draws.
+- Fresh session each tick, cheapest quick-read model row, effort low. Pass it
+  to `t3_thread_launch` as `modelSelection:{instanceId, model, options:{effort:"low"}}`.
+- Each tick reads only what changed: `changed` names the threads whose
+  `updatedAt` moved, and only those (plus the root's new user messages) are read.
+- Code facts come from read-only git/gh (`stages`), never from editing.
+- PRs are watched babysit-pr style but watch-only: `watch_pull_request` so CI,
+  review, conflict and merge events wake it; none of babysit-pr's action steps
+  are used. Anything that needs the user goes into Needs you. At the end every
+  PR is unwatched.
+- Cadence: `schedule_task` interval 15 min, switched to 60 min when `render`
+  says so (only when `cadenceChanged`). PR events and an L0 nudge (the single
+  word `tick` sent with `t3_thread_send`) trigger extra ticks.
+- Ends with the final "Done" card, unwatches every PR and deletes its schedule.
+  Every reply is exactly `·`.
 
 ## L0: start it
 
-Capture SINCE, then launch the dashboard just before you spawn the first L1 of
-a request: call `t3_thread_launch` once with the
-launch prompt below as `message` and title `📊 <task> dashboard`. Fill every
-placeholder, because the thread starts with no history:
+Capture SINCE, then launch the watcher just before the first L1 spawn of a
+request: `t3_thread_launch` once, title `📊 <task> dashboard`, the launch prompt
+below as `message`, quick-read model, effort low. Fill every placeholder,
+because the thread starts with no history:
 
 - `<ROOT>`: your own thread id
 - `<TASK>`: short task name
 - `<SINCE>`: ISO time of the user's request, captured BEFORE your first spawn
-  (only threads created after it are shown, so one long L0 thread shows one
-  card per request; a later SINCE would hide the first L1)
 - `<SCRATCH>`: a writable temp folder, the same every tick
-- `<skill-dir>`: the absolute path of the installed skill (replace it inside the prompt too)
+- `<REPO>`: absolute path(s) of the repo(s) the work happens in, comma-separated
+- `<skill-dir>`: absolute path of the installed skill (replace it inside the prompt too)
 
-Skip it when nothing is spawned. Never start a second one per request. The card
-is final once L0 and all its descendants have finished: after you send your
-final report and your turn ends, the next tick draws "Done" and deletes the
-schedule.
-
-Name critic threads "Critic round <n>". After each review, retitle that thread
-to "Critic round <n> · <score>/10" with `t3_thread_update` (action `rename`);
-that is where the card reads the score.
-
-Without T3: after each spawn or finish, write the snapshot yourself and run
-`node <skill-dir>/scripts/dashboard.mjs snap.json --standalone --out <dir>/<slug>.html`
-(auto-refreshes every 30 s; open it in a browser). Tell the user the path once.
+`<SID>` is filled by the watcher itself. After each L1 finishes, send the word
+`tick` to the watcher with `t3_thread_send`. Name critic threads "Critic round
+N" and retitle them "Critic round N · S/10" after each review. Skip the
+watcher when nothing is spawned; never start a second one per request.
 
 ## Launch prompt
 
 ```
-You are the dashboard thread for team root <ROOT> ("<TASK>"). Level L2: never
-spawn, never edit or message other threads. No prose in any reply. Do now:
-1. Run one tick (below).
-2. SID = schedule_task({title:"dashboard:<ROOT>", schedule:{type:"interval",everyMs:180000},
-   bindToCurrentThread:true, freshSession:true, prompt:<the tick prompt, verbatim>}).scheduledTaskId
-3. schedule_task({scheduledTaskId:SID, prompt:<the tick prompt with <SID> replaced by SID>}).
-4. Final reply: exactly `·` (one dot, no words).
+You are the read-only dashboard watcher for "<TASK>" (root thread <ROOT>).
+Level L2: never spawn, never edit files or work, never message other threads,
+never merge, fix or comment on PRs. Every reply is exactly `·`. Do now:
+1. Run the TICK PROMPT below once, with <SID> left empty (skip its steps 8-9).
+2. SID = schedule_task({title:"dashboard:<ROOT>", schedule:{type:"interval",
+   everyMs:<cadenceMs from step 1, or 900000 if it was 0>}, bindToCurrentThread:true,
+   freshSession:true, prompt:<the TICK PROMPT, verbatim>}).scheduledTaskId
+3. schedule_task({scheduledTaskId:SID, prompt:<the TICK PROMPT with <SID> replaced by SID>}).
+4. Final reply: exactly `·`.
 
 TICK PROMPT:
-Dashboard tick. Root <ROOT>, task "<TASK>", since <SINCE>, schedule id <SID>.
-L2: never spawn or edit work. No prose, no schedule lookups.
-1) t3_thread_list({includeSubagents:true, limit:40}): first page only.
-2) Write <SCRATCH>/new-<ROOT>.json = {"rootThreadId":"<ROOT>","title":"<TASK>","since":"<SINCE>",
-"threads":[the root and every returned thread that has a parentThreadId and createdAt >= <SINCE>,
-each with only threadId,parentThreadId,title,status,model,createdAt,updatedAt,pullRequests,
-linkedPullRequest,pullRequestCount,openPullRequestCount,settled,pendingBackgroundTasks,
-blockedOnThreadWait]}. Copy ids exactly.
-3) Run: node <skill-dir>/scripts/dashboard.mjs <SCRATCH>/new-<ROOT>.json
---state <SCRATCH>/state-<ROOT>.json --out <SCRATCH>/dash-<ROOT>.html
-It prints {out,height,done}; done is true only after two finished ticks in a row.
-4) html_render({path:<out>, height:<height>, title:"<TASK>"}).
-5) If done is true: delete_scheduled_task({scheduledTaskId:"<SID>"}).
-   Final reply: exactly `·` (one dot, no words, no summary).
+Dashboard tick for "<TASK>". Root <ROOT>. Since <SINCE>. Schedule <SID>. Repos <REPO>.
+You are a read-only L2 watcher: never spawn, edit work, message threads, merge,
+fix or comment on PRs. No prose. D = node <skill-dir>/scripts/dashboard.mjs
+S = <SCRATCH>/state-<ROOT>.json
+1) t3_thread_list({includeSubagents:true, limit:40}). If its last row has
+   updatedAt >= <SINCE> and there is a next cursor, read the next page (max 3 pages).
+   Write <SCRATCH>/list-<ROOT>.json = {"threads":[<ROOT>'s row and every row with
+   createdAt >= <SINCE>, each with only threadId, parentThreadId, title, status,
+   model, createdAt, updatedAt, link, pullRequests, settled,
+   pendingBackgroundTasks, blockedOnThreadWait]}. Copy values exactly.
+2) Run: D changed --state S --threads <SCRATCH>/list-<ROOT>.json --root <ROOT>
+   --since <SINCE> --title "<TASK>"   It prints {changed, fresh, root, branches}.
+3) If changed is empty, go to step 4. Otherwise t3_thread_read each changed id
+   (view "messages", limit 20, maxCharsPerItem 1500); for <ROOT> read only user
+   messages newer than <SINCE>. From what you read, build a patch:
+   - objectives: each distinct thing the user asked in <ROOT> is one
+     {id:"short-kebab", title:"<=6 words", short:"1 word", status, stage?, links}.
+     status: done | running | waiting | blocked | todo; dropped only if the user
+     dropped it. links: {kind:"thread", label:"L1", href:<that thread's link>},
+     {kind:"branch", label:<branch>}, {kind:"pr", label:"#N", href:<PR url>}.
+   - drift.added [{title}] for finished work nobody asked for; drift.dropped
+     [{title}] for asked work that was dropped or is blocked.
+   - team [{threadId, stage?, commits?, tests? (like "48 ✓"), openFindings?,
+     doing? (<=2 words), branch?}] for leads you read.
+   - needsYou [{id, kind, title <=8 words, href}] for anything only the user can
+     do: approve, merge, decide, log in, review a PR (kind approve | merge |
+     decision | login | review). href: the thread's link or the PR url. When an
+     item is resolved, send {id, "_remove":true}.
+   Thread hrefs are always the `link` field from step 1. Never invent an href.
+4) For each repo dir in <REPO>, with the branches you saw in step 3 plus
+   `branches` from step 2 (skip if none):
+   run D stages --repo <dir> --branches <b1,b2>  and put its "where" and "prs"
+   into the patch. Add recent [{ts, status, title <=6 words, href}] for PR
+   merged / CI failed / review events you saw.
+5) If the patch has anything: write it to <SCRATCH>/patch-<ROOT>.json and run
+   D merge --state S --patch <SCRATCH>/patch-<ROOT>.json
+6) Run: D render --state S --out <SCRATCH>/dash-<ROOT>.html
+   It prints {out, height, done, cadenceMs, cadenceChanged, watch, unwatch}.
+7) html_render({path:<out>, height:<height>, title:"<TASK>"}).
+8) watch_pull_request each url in watch; unwatch_pull_request each url in unwatch.
+   If cadenceChanged and cadenceMs > 0: schedule_task({scheduledTaskId:"<SID>",
+   schedule:{type:"interval", everyMs:<cadenceMs>}}).
+9) If done is true: delete_scheduled_task({scheduledTaskId:"<SID>"}).
+Final reply: exactly `·`. A later message that is just `tick`, or a PR watch
+event, means: run steps 1-9 again, then reply `·`.
 ```
 
-In the first-turn tick `<SID>` is still empty (step 5 cannot fire before
-step 3, and the first tick is never final). Each tick adds a new card with static times; the
-last card is the current one.
+In the first tick `<SID>` is still empty; the first tick is never final
+(`done` needs two ending renders in a row). Each tick adds a new card; the last
+card is the current one.
 
-## Snapshot
+## Without T3
 
-`dashboard.mjs` takes `{rootThreadId, title, since?, now?, threads:[...]}`
-(the `t3_thread_list` fields). `--state` merges threads by id across ticks.
-Statuses: running/starting/queued -> running, waiting -> waiting, completed ->
-done, failed/interrupted/cancelled -> failed. A lead with more than 3 finished
-workers shows the latest plus one "N done" row. Height is capped at 2000 px.
+L0 writes the model (or a patch) itself after each spawn or finish and runs:
+
+```
+node <skill-dir>/scripts/dashboard.mjs merge --state <dir>/state.json --patch patch.json
+node <skill-dir>/scripts/dashboard.mjs render --state <dir>/state.json --standalone --out <dir>/<slug>.html
+```
+
+or `render model.json --standalone --out <dir>/<slug>.html` for a hand-written
+model. The page refreshes every 30 s, keeps the clock live, and follows the
+system light or dark theme. Tell the user the path once.

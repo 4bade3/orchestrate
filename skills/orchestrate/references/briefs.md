@@ -49,5 +49,6 @@ C1 [Critical|Important|Minor] <where> <issue>. Fix: <suggestion>
 
 Launch it with the prompt in [dashboard.md](dashboard.md) (title
 `📊 <task> dashboard`, cheapest model, low effort). Fill ROOT, TASK, SINCE,
-SCRATCH and the skill path; capture SINCE before the first spawn. Name critic threads "Critic round <n>" and retitle
-them with the score after each review.
+SCRATCH, REPO and the skill path; capture SINCE before the first spawn. Send
+`tick` to it after each L1 finishes. Name critic threads "Critic round <n>"
+and retitle them with the score after each review.
