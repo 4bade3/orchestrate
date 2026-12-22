@@ -341,18 +341,33 @@ export function readTimes(data, dbPath) {
       const child = `SELECT 1 FROM ${T}threads WHERE thread_id = ? AND CASE WHEN json_valid(payload_json) THEN
         json_extract(payload_json, '$.lineage.relationshipToParent') = 'subagent'
         OR json_type(payload_json, '$.delegatedFrom') = 'object' END`;
-      const latestRun = `SELECT run_id, status FROM ${T}runs WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 1`;
-      const active = `SELECT 1 FROM ${T}subagents WHERE child_thread_id = ? AND status IN ('queued', 'starting', 'running', 'waiting') LIMIT 1`;
-      const message = `SELECT created_at AS at, streaming, CASE WHEN json_valid(payload_json) THEN
-          substr(json_extract(payload_json, '$.text'), 1, ${REPORT_LIMIT + 1}) END AS text
-        FROM ${T}messages WHERE thread_id = ? AND run_id = ? AND role = 'assistant'
-        ORDER BY created_at DESC, message_id DESC LIMIT 1`;
+      const latestRun = `SELECT status FROM ${T}runs WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 1`;
+      const pending = ['queued', 'preparing', 'starting', 'running', 'waiting'];
+      const active = `SELECT 1 FROM ${T}subagents WHERE child_thread_id = ? AND status IN (${pending.map(status => `'${status}'`).join(', ')}) LIMIT 1`;
+      const message = `SELECT m.created_at AS at,
+          substr(json_extract(m.payload_json, '$.text'), 1, ${REPORT_LIMIT + 1}) AS text
+        FROM ${T}runs r JOIN ${T}messages m ON m.message_id = (
+          SELECT message_id FROM ${T}messages
+          WHERE thread_id = r.thread_id AND run_id = r.run_id AND role = 'assistant'
+          ORDER BY created_at DESC, message_id DESC LIMIT 1
+        )
+        WHERE r.thread_id = ? AND r.status = 'completed' AND m.streaming = 0
+          AND CASE WHEN json_valid(m.payload_json)
+            THEN trim(json_extract(m.payload_json, '$.text')) <> '' END
+        ORDER BY r.ordinal DESC LIMIT 1`;
+      const nativeReport = `SELECT completed_at AS at, CASE WHEN json_valid(payload_json)
+          THEN substr(json_extract(payload_json, '$.result'), 1, ${REPORT_LIMIT + 1}) END AS text
+        FROM ${T}subagents WHERE child_thread_id = ? AND origin = 'provider_native'
+          AND status = 'completed' AND completed_at IS NOT NULL
+        ORDER BY completed_at DESC LIMIT 1`;
       for (const id of new Set(wanted.filter(id => id && !roots.has(id)))) {
-        if (!query(child, id).length || query(active, id).length) continue;
-        const run = query(latestRun, id)[0];
-        if (run?.status !== 'completed') continue;
-        const last = query(message, id, run.run_id)[0];
-        if (last?.streaming === 0 && typeof last.text === 'string' && last.text.trim()) reports.set(id, last);
+        try {
+          if (!query(child, id).length || query(active, id).length) continue;
+          const run = query(latestRun, id)[0];
+          if (pending.includes(run?.status)) continue;
+          const last = (run && query(message, id)[0]) ?? query(nativeReport, id)[0];
+          if (typeof last?.text === 'string' && last.text.trim()) reports.set(id, last);
+        } catch { /* An unavailable report leaves the task readable. */ }
       }
     } catch { /* An unavailable report leaves the task readable. */ }
 

@@ -259,7 +259,8 @@ function database(t, { index = true, messageIndex = true } = {}) {
   const P = 'orchestration_v2_projection_';
   db.exec(`CREATE TABLE ${P}threads (thread_id TEXT PRIMARY KEY, created_at TEXT, payload_json TEXT);
     CREATE TABLE ${P}provider_turns (thread_id TEXT, started_at TEXT, completed_at TEXT);
-    CREATE TABLE ${P}subagents (child_thread_id TEXT, started_at TEXT, completed_at TEXT, status TEXT);
+    CREATE TABLE ${P}subagents (child_thread_id TEXT, started_at TEXT, completed_at TEXT, status TEXT,
+      origin TEXT, payload_json TEXT);
     CREATE TABLE ${P}runs (run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, status TEXT);
     CREATE TABLE ${P}messages (message_id INTEGER PRIMARY KEY, thread_id TEXT, run_id TEXT, role TEXT,
       streaming INTEGER, created_at TEXT, payload_json TEXT);
@@ -316,7 +317,7 @@ test('only settled reports from indexed child runs are shown, with reviewer fall
     const thread = db.prepare(`INSERT OR REPLACE INTO ${P}threads VALUES (?, ?, ?)`);
     const run = db.prepare(`INSERT INTO ${P}runs VALUES (?, ?, ?, ?)`);
     const message = db.prepare(`INSERT INTO ${P}messages VALUES (NULL, ?, ?, 'assistant', ?, ?, ?)`);
-    for (const id of ['old', 'new', 'working', 'active', 'stream', 'reviewer', 'stranger', 'other']) {
+    for (const id of ['old', 'new', 'working', 'active', 'stream', 'reviewer', 'stranger', 'other', 'interrupted']) {
       const lineage = ['stranger', 'other'].includes(id) ? {} : { relationshipToParent: 'subagent' };
       thread.run(id, now, JSON.stringify({ lineage }));
       run.run(id, id, 1, 'completed');
@@ -325,6 +326,8 @@ test('only settled reports from indexed child runs are shown, with reviewer fall
     }
     run.run('running', 'working', 2, 'running');
     message.run('working', 'running', 0, now, '{"text":"Interim working again"}');
+    run.run('cancelled', 'interrupted', 2, 'interrupted');
+    message.run('interrupted', 'cancelled', 0, now, '{"text":"Interim interrupted"}');
     db.exec(`INSERT INTO ${P}subagents (child_thread_id, status) VALUES ('active', 'running')`);
     message.run('stream', 'stream', 1, now, '{"text":"Still streaming"}');
     db.close();
@@ -335,19 +338,39 @@ test('only settled reports from indexed child runs are shown, with reviewer fall
     { task: 'Leads', status: 'In review', sessions: [['Old lead', 'old'], ['Running lead', 'working']] },
     { task: 'Reviewer fallback', sessions: [['Active lead', 'active'], ['Stream', 'stream']], rounds: [round, { group: 'Later' }] },
     { task: 'Main threads', sessions: [['Here', 'root'], ['Other', 'other'], ['Unlisted main', 'stranger']] },
+    { task: 'Interrupted follow-up', sessions: [['Lead', 'interrupted']] },
   ], team: [{ task: '1', name: 'New lead', thread: 'new' }] });
   const data = load(file);
   const times = readTimes(data, fixture(database(t)));
-  assert.deepEqual([...times.reports.keys()].sort(), ['new', 'old', 'reviewer']);
+  assert.deepEqual([...times.reports.keys()].sort(), ['interrupted', 'new', 'old', 'reviewer']);
   const { html } = render(data, { times, open: ['all'] });
   assert.match(html, /<details class="rv"><summary><b>Report<\/b><span>New lead<\/span>.*Final new/);
   assert.match(html, /<details class="rv"><summary><b>Report<\/b><span>Reviewer<\/span>.*Final reviewer/);
+  assert.match(html, /<details class="rv"><summary><b>Report<\/b><span>Lead<\/span>.*Final interrupted/);
   assert.doesNotMatch(html, /Interim|Final (?:old|working|active|stream|other|stranger)/);
   const reportsOnly = readTimes(data, fixture(database(t, { index: false })));
   assert.ok(render(data, { times: reportsOnly }).html.includes('Final new'));
   assert.ok(!render(data, { times: reportsOnly }).html.includes('Total agent time'));
   const noReports = readTimes(data, fixture(database(t, { messageIndex: false })));
   assert.equal(noReports.reports.size, 0);
+});
+
+test('a completed native reviewer can supply a final report without a run row', { skip: !sqlite }, t => {
+  const { file, set } = setup(t);
+  const path = database(t);
+  const db = new sqlite.DatabaseSync(path);
+  const P = 'orchestration_v2_projection_';
+  db.prepare(`UPDATE ${P}threads SET payload_json = ? WHERE thread_id = 'native'`)
+    .run(JSON.stringify({ lineage: { rootThreadId: 'root', relationshipToParent: 'subagent' } }));
+  db.prepare(`UPDATE ${P}subagents SET status = 'completed', origin = 'provider_native',
+    payload_json = ? WHERE child_thread_id = 'native'`).run(JSON.stringify({ result: 'Native final report' }));
+  db.close();
+  set({ asked: [{ task: 'Reviewed', rounds: [{ round: 1, found: 'Pass', built: ['M', null],
+    reviewed: ['M', 'native'], score: '9/10' }] }] });
+  const data = load(file);
+  const times = readTimes(data, path);
+  assert.equal(times.reports.get('native')?.text, 'Native final report');
+  assert.match(render(data, { times, open: ['all'] }).html, /Native final report/);
 });
 
 test('reports escape markup, allow only safe links and hide trailing JSON fences', () => {
