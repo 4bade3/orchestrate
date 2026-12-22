@@ -1,7 +1,8 @@
 # Model and effort defaults
 
 Edit this file to match your host's model catalog and budget. With one provider,
-use only its column. These entries are starting points. Confirm which models
+use only its column. With T3 delegation and both providers available, use
+the usage gate to choose between columns. These entries are starting points. Confirm which models
 and effort settings your host offers before spawning.
 
 The table names model variants, not versions. Use the newest version of the

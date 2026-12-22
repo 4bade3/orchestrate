@@ -1,7 +1,8 @@
 # Scripts
 
 - `usage-gate.mjs` picks a provider by usage (Add-on A). See below.
-- `dashboard.mjs` stores, checks, and draws the task card (Add-on C). See
+- `dashboard.mjs` stores, checks, and draws the task card (Add-on C). It runs
+  automatically with T3 rendering tools and on request elsewhere. See
   [dashboard.md](../references/dashboard.md) for its commands and data shape.
   Older task files are upgraded when read. New updates use `branch` and
   optional `at`. The renderer uses indexed, read-only T3 lookups for timing
@@ -14,8 +15,9 @@
 
 The usage gate routes work between Claude and Codex using local quota
 records. It needs Node.js 22 or newer and uses only built-in modules. It runs
-offline and reads no credentials. Use it only if both providers are part of
-your workflow.
+offline and reads no credentials. The workflow runs it automatically when
+T3 can delegate to both providers. Unknown usage leaves both eligible unless
+a known limit blocks one.
 
 ## Run before choosing a provider
 
@@ -79,6 +81,7 @@ it. Different host versions may expose different usage records. Check
 
 ## Optional hooks
 
+Installation adds no hooks and changes no settings. Routing works without hooks.
 Both hooks attach the gate result as tool context. Keep running the plain gate
 before picking a target. The hook does not authorize, block, or reroute a
 pending call. Tool wrappers can also bypass the matcher.
