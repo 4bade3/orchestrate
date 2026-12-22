@@ -556,9 +556,10 @@ test('stages: never-pushed branches merged locally (fast-forward or --no-ff) are
   mergePatch(s, { where: [{ id: 'work:del', branch: 'del', stage: 'local' }] });
   mergePatch(s, { where: r.where });
   assert.deepEqual(s.model.where.map(w => w.branch), ['ff', 'noff', 'fresh']);
-  assert.deepEqual(changed(s, []).branches, ['fresh']);
+  // ff and noff are Main only in the local main (unpushed), so they are re-checked too
+  assert.deepEqual(changed(s, []).branches, ['ff', 'noff', 'fresh']);
   mergePatch(s, { where: [{ id: 'work:fresh', settled: true }] }); // local-only work meant to stay
-  assert.deepEqual(changed(s, []).branches, []);
+  assert.deepEqual(changed(s, []).branches, ['ff', 'noff']);
 });
 
 test('stages: a branch that only synced to main or had its commit reset away stays Local; an amended commit merged is Main', async t => {
@@ -602,6 +603,77 @@ test('stages: worktree branches from origin/main use their own tree; local-only 
   mergePatch(s, { where: [{ id: 'x', label: 'y', stage: 'main', unpushed: true }] });
   needs = normalize(stateModelOf(s), NOW).needsYou;
   assert.deepEqual(needs.map(n => [n.id, n.title, n.auto]), [['push-main', 'Push main', true]]);
+});
+
+test('tick: after the user pushes main, the next tick clears unpushed and Push main, and the board can end', async t => {
+  const { work, commit } = await repoPair(t);
+  git(work, 'checkout', '-q', '-b', 'feat'); await commit('f.txt', 'feat');
+  git(work, 'checkout', '-q', 'main'); git(work, 'merge', '-q', '--no-ff', '-m', 'merge feat', 'feat');
+  const s = emptyState();
+  changed(s, [th('r', null, 'root', 'completed', 40), th('a', 'r', 'Lead', 'completed', 30)], { root: 'r', since: at(45), title: 'T' });
+  mergePatch(s, { objectives: [{ id: 'o', title: 'O', status: 'done' }] });
+  // tick N: the lead's thread moved, so the watcher saw `feat` in its messages and ran stages
+  mergePatch(s, { where: stages(work, ['feat'], { gh: false }).where });
+  assert.deepEqual(s.model.where.map(w => [w.branch, w.stage, w.unpushed]), [['feat', 'main', true]]);
+  let r = renderState(s, { now: NOW });
+  assert.equal(r.end, false);
+  assert.ok(normalize(stateModelOf(s), NOW).needsYou.some(n => n.id === 'push-main'));
+  // the user pushes main; no thread changes, but `changed` still hands `feat` to stages
+  git(work, 'push', '-q', 'origin', 'main');
+  const c = changed(s, []);
+  assert.deepEqual([c.changed, c.branches], [[], ['feat']]);
+  mergePatch(s, { where: stages(work, c.branches, { gh: false }).where });
+  assert.deepEqual(s.model.where.map(w => [w.branch, w.stage, w.unpushed]), [['feat', 'main', false]]);
+  assert.equal(normalize(stateModelOf(s), NOW).needsYou.some(n => n.id === 'push-main'), false);
+  assert.deepEqual(changed(s, []).branches, []); // nothing left to re-check
+  r = renderState(s, { now: NOW });
+  assert.deepEqual([r.end, r.done], [true, false]);
+  r = renderState(s, { now: NOW });
+  assert.deepEqual([r.end, r.done], [true, true]);
+  // a closed unpushed row is not re-checked; a settled one is (settled does not hide Push main)
+  mergePatch(s, { where: [{ id: 'x', branch: 'x', stage: 'main', unpushed: true, closed: true }, { id: 'y', branch: 'y', stage: 'main', unpushed: true, settled: true }] });
+  assert.deepEqual(changed(s, []).branches, ['y']);
+});
+
+test('stages: a branch pushed or only on the remote at main tip, with no work, is Feature, never Main', async t => {
+  const { work, commit } = await repoPair(t);
+  git(work, 'switch', '-q', '-c', 'empty-pushed'); git(work, 'push', '-q', '-u', 'origin', 'empty-pushed'); // no commits yet
+  git(work, 'switch', '-q', '-c', 'empty-dirty'); git(work, 'push', '-q', '-u', 'origin', 'empty-dirty');
+  git(work, 'switch', '-q', 'main');
+  git(work, 'push', '-q', 'origin', 'main:refs/heads/remote-only'); git(work, 'fetch', '-q', 'origin');
+  // real work: pushed, then fast-forwarded into main and pushed
+  git(work, 'switch', '-q', '-c', 'done-pushed'); await commit('dp.txt', 'dp'); git(work, 'push', '-q', '-u', 'origin', 'done-pushed');
+  git(work, 'switch', '-q', 'main'); git(work, 'merge', '-q', '--ff-only', 'done-pushed'); git(work, 'push', '-q', 'origin', 'main');
+  git(work, 'switch', '-q', 'empty-dirty'); await writeFile(join(work, 'a.txt'), 'edited');
+  const by = Object.fromEntries(stages(work, ['empty-pushed', 'empty-dirty', 'remote-only', 'done-pushed'], { gh: false }).branches.map(b => [b.branch, b.stage]));
+  assert.deepEqual(by, { 'empty-pushed': 'feature', 'empty-dirty': 'local', 'remote-only': 'feature', 'done-pushed': 'main' });
+});
+
+test('stages: work that landed and was then reset away still counts as Main', async t => {
+  const { work, commit } = await repoPair(t);
+  // squash-merged, later main edits the same file (content checks of each commit alone conflict), then the branch resets to main
+  git(work, 'checkout', '-q', '-b', 'sqr'); await commit('a.txt', 'A'); await commit('a.txt', 'B');
+  git(work, 'checkout', '-q', 'main'); git(work, 'merge', '-q', '--squash', 'sqr'); git(work, 'commit', '-q', '-m', 'squash sqr');
+  await commit('a.txt', 'C');
+  git(work, 'checkout', '-q', 'sqr'); git(work, 'reset', '-q', '--hard', 'main'); git(work, 'checkout', '-q', 'main');
+  // commits A and B, reset to A, fast-forward main to A (B was dropped on purpose)
+  git(work, 'checkout', '-q', '-b', 'ab'); await commit('ab.txt', 'A'); await commit('ab.txt', 'B');
+  git(work, 'reset', '-q', '--hard', 'HEAD~1'); git(work, 'checkout', '-q', 'main'); git(work, 'merge', '-q', '--ff-only', 'ab');
+  // a commit reset away unmerged, then a sync, stays Local (unchanged rule)
+  git(work, 'checkout', '-q', '-b', 'drop'); await commit('dr.txt', 'dropped'); git(work, 'reset', '-q', '--hard', 'main'); git(work, 'checkout', '-q', 'main');
+  const by = Object.fromEntries(stages(work, ['sqr', 'ab', 'drop'], { gh: false }).branches.map(b => [b.branch, b.stage]));
+  assert.deepEqual(by, { sqr: 'main', ab: 'main', drop: 'local' });
+});
+
+test('stages: a tag named like a branch or like main does not change the stage', async t => {
+  const { work, commit } = await repoPair(t);
+  git(work, 'tag', 'amb'); // tag at main's tip
+  git(work, 'checkout', '-q', '-b', 'amb'); await commit('amb.txt', 'amb work'); git(work, 'checkout', '-q', 'main');
+  git(work, 'checkout', '-q', '-b', 'pamb'); await commit('pamb.txt', 'pushed amb'); git(work, 'push', '-q', '-u', 'origin', 'pamb');
+  git(work, 'checkout', '-q', 'main'); git(work, 'tag', 'pamb'); git(work, 'tag', 'origin/pamb', 'pamb');
+  git(work, 'tag', 'main', 'pamb'); // a tag "main" that contains pamb's work
+  const r = stages(work, ['amb', 'pamb'], { gh: false });
+  assert.deepEqual(r.branches.map(b => [b.branch, b.stage, b.commits, b.ahead]), [['amb', 'local', 1, 1], ['pamb', 'feature', 1, 0]]);
 });
 
 test('stages: reads PR state from gh and tolerates a missing gh', async t => {

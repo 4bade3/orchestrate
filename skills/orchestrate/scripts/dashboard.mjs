@@ -689,8 +689,10 @@ export function changed(state, list, { root, since, title } = {}) {
   state.threads = Object.fromEntries([...all].filter(([id]) => keep.has(id)));
   for (const id of Object.keys(state.seen)) if (!keep.has(id)) delete state.seen[id];
   addRecent(state, events);
-  // branches still on their way to main, so each tick re-checks them with `stages`
-  out.branches = [...new Set(arr(state.model.where).filter(w => w.branch && normStage(w.stage) !== 'main' && !w.settled && !w.closed).map(w => w.branch))];
+  // branches still on their way to main, and Main rows still waiting for a push of main, so each
+  // tick re-checks them with `stages` (a push changes no thread, so nothing else would clear them)
+  const recheck = w => (normStage(w.stage) === 'main' ? !!w.unpushed : !w.settled);
+  out.branches = [...new Set(arr(state.model.where).filter(w => w.branch && !w.closed && recheck(w)).map(w => w.branch))];
   out.known = known(state);
   return out;
 }
@@ -783,7 +785,8 @@ export function stages(repo, branches, { gh = true, main, staging } = {}) {
   const web = githubWeb(remote ? git('remote', 'get-url', remote) : null);
   const head = remote ? git('symbolic-ref', '--short', `refs/remotes/${remote}/HEAD`) : null;
   const mainName = main ?? head?.slice(remote.length + 1) ?? ['main', 'master'].find(b => has(`refs/heads/${b}`) || (remote && has(`refs/remotes/${remote}/${b}`))) ?? 'main';
-  const R = b => (remote && has(`refs/remotes/${remote}/${b}`) ? `${remote}/${b}` : has(`refs/heads/${b}`) ? b : null);
+  // fully qualified refs everywhere, so a tag named like a branch never wins
+  const R = b => (remote && has(`refs/remotes/${remote}/${b}`) ? `refs/remotes/${remote}/${b}` : has(`refs/heads/${b}`) ? `refs/heads/${b}` : null);
   const mainRef = R(mainName);
   // local worktree merges land in the local main before any push, so it counts as Main too
   const mainRefs = [...new Set([mainRef, has(`refs/heads/${mainName}`) ? `refs/heads/${mainName}` : null].filter(Boolean))];
@@ -802,13 +805,14 @@ export function stages(repo, branches, { gh = true, main, staging } = {}) {
   };
   // local main ahead of its remote: rows that reach Main only through it still need a push
   const localMain = has(`refs/heads/${mainName}`) ? `refs/heads/${mainName}` : null;
-  const mainAhead = !!(localMain && mainRef && mainRef !== mainName && count(`${mainRef}..${localMain}`) > 0);
+  const mainAhead = !!(localMain && mainRef && mainRef !== localMain && count(`${mainRef}..${localMain}`) > 0);
   const OWN = /^(commit( \([^)]*\))?|cherry-pick|revert|am):|^(merge|pull)\b[^:]*: Merge made by/;
   const name = web ? web.split('/').pop() : basename(resolve(repo));
   const out = { repo: web ?? name, main: mainName, staging: stagingName, branches: [], where: [], prs: [] };
   for (const b of branches) {
-    const local = has(`refs/heads/${b}`), remoteRef = remote && has(`refs/remotes/${remote}/${b}`) ? `${remote}/${b}` : null;
-    const ref = local ? b : remoteRef;
+    const localRef = has(`refs/heads/${b}`) ? `refs/heads/${b}` : null, local = !!localRef;
+    const remoteRef = remote && has(`refs/remotes/${remote}/${b}`) ? `refs/remotes/${remote}/${b}` : null;
+    const ref = localRef ?? remoteRef;
     let pr = null;
     if (gh) {
       const raw = run('gh', ['pr', 'list', '--head', b, '--state', 'all', '--limit', '1', '--json', 'number,url,state,baseRefName,headRefName,reviewDecision,mergeStateStatus,statusCheckRollup']);
@@ -816,30 +820,37 @@ export function stages(repo, branches, { gh = true, main, staging } = {}) {
     }
     const info = { branch: b, exists: !!ref, dirty: local && dirtyIn(b), pushed: !!remoteRef, ahead: 0, commits: 0, stage: null, pr };
     if (ref) {
-      info.ahead = local ? (remoteRef ? count(`${remoteRef}..${b}`) : mainRef ? count(`${mainRef}..${b}`) : 1) : 0;
+      info.ahead = local ? (remoteRef ? count(`${remoteRef}..${ref}`) : mainRef ? count(`${mainRef}..${ref}`) : 1) : 0;
       info.commits = mainRef ? count(`${mainRef}..${ref}`) : 0;
       const prStage = pr?.state === 'merged' ? (pr.base && pr.base === stagingName ? 'staging' : 'main') : null;
-      // A local, never-pushed branch with nothing ahead of main reaches Main only through its own
+      // A branch with nothing ahead of main (and no merged PR) reaches Main only through its own
       // commits: reflog entries that recorded a commit made on it (commit, amend, cherry-pick, a real
-      // merge), each of which must now be in main (by ancestry or patch content). A branch that only
-      // synced (fast-forward merge/pull, rebase), had its commits reset away, or has no reflog
-      // (core.logAllRefUpdates off) stays Local, the safe side. An upstream counts as "pushed" only
-      // when it is the same-name remote branch, not main (`git worktree add -b X <path> origin/main`).
+      // merge). It is Main when one of them is still in its history (so in main) or, if all were
+      // reset away, when one of them landed in main by content (squash, then `reset --hard main`).
+      // A branch that only synced (fast-forward merge/pull, rebase), had its commits reset away
+      // unmerged, has no reflog (core.logAllRefUpdates off) or exists only on the remote is not
+      // Main: Local while never pushed, Feature once pushed (`git switch -c x; git push -u`).
+      // An upstream counts as "pushed" only when it is the same-name remote branch, not main
+      // (`git worktree add -b X <path> origin/main`).
       const own = mainRefs.length ? Math.min(...mainRefs.map(m => count(`${m}..${ref}`))) : 0;
-      const wasPushed = git('config', '--get', `branch.${b}.merge`) === `refs/heads/${b}`;
-      let hold = false;
-      if (local && !remoteRef && !pr && own === 0 && !wasPushed) {
-        // newest first; a commit replaced by the `commit (amend)` right after it no longer counts
-        const log = (git('reflog', 'show', '--format=%H %gs', `refs/heads/${b}`) ?? '').split('\n')
-          .map(l => /^([0-9a-f]{40}) (.*)$/.exec(l)).filter(Boolean);
-        const shas = log.filter((x, i) => OWN.test(x[2]) && !(i > 0 && log[i - 1][2].startsWith('commit (amend)'))).map(x => x[1]);
-        const landed = c => mainRefs.some(m => git('merge-base', '--is-ancestor', c, m) != null || contentIn(c, m));
-        hold = !shas.length || !shas.every(landed);
+      const wasPushed = !!remoteRef || git('config', '--get', `branch.${b}.merge`) === `refs/heads/${b}`;
+      let noWork = false;
+      if (mainRefs.length && own === 0 && !prStage) {
+        noWork = true;
+        if (local) {
+          // newest first; a commit replaced by the `commit (amend)` right after it no longer counts
+          const log = (git('reflog', 'show', '--format=%H %gs', ref) ?? '').split('\n')
+            .map(l => /^([0-9a-f]{40}) (.*)$/.exec(l)).filter(Boolean);
+          const shas = [...new Set(log.filter((x, i) => OWN.test(x[2]) && !(i > 0 && log[i - 1][2].startsWith('commit (amend)'))).map(x => x[1]))];
+          const isAnc = (c, r) => git('merge-base', '--is-ancestor', c, r) != null;
+          const landed = c => mainRefs.some(m => isAnc(c, m) || contentIn(c, m));
+          noWork = !(shas.some(c => isAnc(c, ref)) || shas.some(landed));
+        }
       }
       const unpushed = remoteRef ? info.ahead > 0 : local && info.commits > 0;
       const inMain = mainRefs.some(m => git('merge-base', '--is-ancestor', ref, m) != null || (count(`${m}..${ref}`) > 0 && contentIn(ref, m)));
       const inStaging = stagingRef && (git('merge-base', '--is-ancestor', ref, stagingRef) != null || contentIn(ref, stagingRef));
-      info.stage = info.dirty || hold ? 'local'
+      info.stage = info.dirty || (noWork && !wasPushed) ? 'local' : noWork ? 'feature'
         // merged PR whose remote branch is gone (or matches): main/staging even if a squash left it "ahead"
         : prStage && (!remoteRef || info.ahead === 0) ? prStage
           : remoteRef && info.ahead > 0 ? 'local'
