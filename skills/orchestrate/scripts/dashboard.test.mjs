@@ -80,8 +80,14 @@ test('safeHref keeps http(s) and t3-thread links only', () => {
 
 // ---------- model render ----------
 
-test('render: model shows every section collapsed, in mockup order', async () => {
-  const m = JSON.parse(await readFile(new URL('../../../docs/dashboard-sample.json', import.meta.url), 'utf8'));
+const full = () => ({ ...green(), needsYou: [{ kind: 'review', title: 'Review PR', href: 'https://github.com/example-org/app/pull/2' }],
+  where: [{ label: 'a', stage: 'local' }, { label: 'b', stage: 'main' }], drift: { added: ['x'] },
+  objectives: [...green().objectives, { id: 'c', title: 'Gamma', status: 'running' }], recent: [{ ts: NOW, title: 'e' }] });
+
+test('render: model shows every section collapsed, in mockup order', async t => {
+  const sample = new URL('../../../docs/dashboard-sample.json', import.meta.url);
+  let m = full();
+  try { m = JSON.parse(await readFile(sample, 'utf8')); } catch { t.diagnostic('docs sample not here; using a built-in model'); }
   const r = render(m);
   const order = ['class="hero"', 'class="pipe"', 'id="where"', 'class="strip"', 'class="lbls"', 'id="you"', 'id="asked"', 'id="team"', 'id="recent"'].map(s => r.html.indexOf(s));
   for (const i of order) assert.ok(i > 0);
@@ -90,6 +96,8 @@ test('render: model shows every section collapsed, in mockup order', async () =>
   assert.match(renderModel(m, { open: true }).html, /<details open id="team"/);
   assert.equal(r.done, false);
   assert.ok(r.height >= 300 && r.height <= 360, String(r.height));
+  assert.deepEqual(Object.keys(render(full())).filter(k => k === 'html').length, 1);
+  for (const id of ['id="you"', 'id="asked"', 'class="pipe"', 'class="strip"']) assert.ok(render(full()).html.includes(id), id);
   assert.match(r.html, /<script>/); // click handlers
   assert.doesNotMatch(r.html, /data-live|http-equiv/); // T3 cards stay static
 });
