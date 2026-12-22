@@ -14,9 +14,7 @@ Files / repo: <abs paths, base commit or branch>
 Review: <rlN, default rl-1>
 Known provider blocks: <none | codex blocked until <time> | ...>
 Constraints: <out of scope, no push, no deploy, etc.>
-Return: result, final score, rounds run, provider blocks hit, remaining blockers, and the review rounds as JSON:
-rounds: [{"round": 1, "found": "<one plain sentence on what the review found>", "built": ["<short model name, e.g. Opus 5.6>", "<thread id or null>"], "reviewed": ["<short model name>", "<thread id or null>"], "score": "8/10"}]
-Thread ids are the childThreadId values delegate_task returned.
+Return a final message that stands on its own in the user's task card. In plain words, give the result first, then what changed, what you checked (including the final score, rounds run and any provider blocks), and what is left. End with a fenced `json` block containing {"rounds": Thread ids are the childThreadId values delegate_task returned.}. Use real thread ids, or null if unavailable.
 ```
 
 ## L2 builder (from L1)

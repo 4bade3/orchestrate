@@ -69,7 +69,7 @@ const TASK = {
   branch: text, built: text, reviewed: text, score,
   asked: text, why: text, result: text, how: text, left: text,
   // How far work on `branch` got. Leave it out once the work is merged: then `branch` is main or staging.
-  at: (value, where) => (/^(Local|Pushed|PR #\d+)$/.test(value) ? value : fail(`${where} must be Local, Pushed or PR #<number>`)),
+  at: (value, where) => (typeof value === 'string' && /^(Local|Pushed|PR #\d+)$/.test(value) ? value : fail(`${where} must be Local, Pushed or PR #<number>`)),
   sessions: list(session), links: list(pair(url)), rounds: list(round),
 };
 const LEAD = { task: (value, at) => taskIds(text(value, at)).join(', '), name: text, model: text, status: text, thread: id };
@@ -95,6 +95,8 @@ function validate(data) {
     list((task, at) => {
       fields(task, at, TASK);
       for (const key of ['id', 'task', 'status']) if (!(key in task)) fail(`${at}.${key} is missing`);
+      if (task.status === 'Needs you' && !task.left) fail(`${at}.left is missing: say what the user has to do`);
+      if (task.at && !task.branch) fail(`${at}.at needs a branch`);
       if (seen.has(task.id)) fail(`task ${task.id} is there twice`);
       seen.add(task.id);
     })(data[group], group);
@@ -118,17 +120,31 @@ export function fileName(thread) {
   return `${slug || 'thread'}_${createHash('sha256').update(thread).digest('hex').slice(0, 16)}.json`;
 }
 
-// Older files hold "On hold" and five `steps`. A parked task waits for the user, and the branch says it all.
+// Keep legacy tasks readable without writing to their file at load time.
 function upgrade(task) {
   if (task.status === 'On hold') task.status = 'Needs you';
-  if (!isObject(task.steps)) return;
-  const reached = key => ['Yes', 'Merged', 'Partly'].includes(task.steps[key]?.[0]);
-  const pr = String(task.steps.pr?.[1] ?? '').match(/PR #\d+/)?.[0];
-  if (reached('main')) task.branch = 'main';
-  else if (reached('pr') && pr) task.at = pr;
-  else if (reached('feature')) task.at = 'Pushed';
-  else if (task.branch?.includes('/')) task.at = 'Local';
+  if (task.status === 'Needs you' && task.left === undefined) {
+    task.left = 'Confirm what should happen next.';
+  }
+  if (!Object.hasOwn(task, 'steps')) return;
+  const steps = task.steps;
   delete task.steps;
+  if (!isObject(steps)) return;
+  const reached = step => ['Yes', 'Merged', 'Partly'].includes(step?.[0]);
+  const pr = typeof steps.pr?.[1] === 'string' ? steps.pr[1].match(/PR #\d+/)?.[0] : null;
+  const href = steps.pr?.[2];
+  if (reached(steps.pr) && safeUrl(href) && (task.links === undefined || Array.isArray(task.links))) {
+    task.links ??= [];
+    if (!task.links.some(item => safeUrl(item?.[1]) === safeUrl(href))) task.links.push([pr ?? 'Pull request', href]);
+  }
+  if (['Yes', 'Merged'].includes(steps.main?.[0])) {
+    task.branch = 'main';
+    delete task.at;
+  } else if (task.branch && !task.at) {
+    if (reached(steps.pr) && pr) task.at = pr;
+    else if (reached(steps.feature)) task.at = 'Pushed';
+    else if (reached(steps.local)) task.at = 'Local';
+  }
 }
 
 export function load(file) {
@@ -140,7 +156,9 @@ export function load(file) {
   }
   try {
     const data = JSON.parse(source);
-    for (const task of GROUPS.flatMap(name => data?.[name] ?? [])) if (isObject(task)) upgrade(task);
+    for (const group of GROUPS) {
+      if (Array.isArray(data?.[group])) for (const task of data[group]) if (isObject(task)) upgrade(task);
+    }
     if (isObject(data)) delete data.latest; // older files had a "latest" line
     return validate(data);
   } catch (error) {
@@ -234,10 +252,12 @@ export function applyPatch(data, patch) {
     }
     else if (key === 'env') data.env = text(value, key);
     else if (key === 'threads') data.threads = [...new Set([...data.threads, ...list(id)(value, key)])];
+    else if (key === 'latest') fail('latest was removed. Put the outcome in the task’s result or the reply TLDR.');
     else if (![...GROUPS, 'team'].includes(key)) fail(`${key} is not a known field`);
   }
   for (const group of GROUPS) {
     list((item, at) => {
+      if (isObject(item) && Object.hasOwn(item, 'steps')) fail(`${at}.steps was removed. Use branch and optional at.`);
       const { set, cleared } = patchFields(item, at, TASK, ['id', 'task', 'status']);
       let task = data[group].find(other => other.id === set.id);
       if (set.id && !task) fail(`There is no task ${set.id} under ${group}. To add a task, leave out id.`);
@@ -251,10 +271,9 @@ export function applyPatch(data, patch) {
         data[group].push(task);
         added.push(task.id);
       }
-      if (set.branch && set.branch !== task.branch) delete task.at; // a new place, so the old progress is out of date
+      if (cleared.includes('branch') || (set.branch && set.branch !== task.branch)) delete task.at;
       Object.assign(task, set);
       for (const key of cleared) delete task[key];
-      if (task.status === 'Needs you' && !task.left) fail(`${at}.left is missing: say what the user has to do`);
     })(patch[group] === undefined ? [] : patch[group], group);
   }
   list((item, at) => {
@@ -274,6 +293,14 @@ export function applyPatch(data, patch) {
 
 // ---- times, from T3's own records ----
 
+const lastReview = task => task.rounds?.findLast(item => !item.group)?.reviewed;
+const mainThreads = data => new Set([data.thread, ...data.threads ?? []]);
+const taskLeads = (data, task) => [
+  ...(task.sessions ?? []),
+  ...data.team.filter(lead => taskIds(lead.task ?? '').includes(task.id)).map(lead => [lead.name, lead.thread]),
+];
+
+const REPORT_LIMIT = 12000;
 const t3Data = env => join(env.T3CODE_HOME || join(homedir(), '.t3'), 'userdata');
 
 // T3's database is private to T3, live and large. It is opened read-only, every query must use an
@@ -287,13 +314,13 @@ export function readTimes(data, dbPath) {
     db = new DatabaseSync(dbPath, { readOnly: true });
     db.exec('PRAGMA busy_timeout = 2000');
     const statements = new Map();
-    const query = (sql, value) => {
+    const query = (sql, ...values) => {
       if (!statements.has(sql)) {
-        const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(value);
+        const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...values);
         if (plan.some(line => /^SCAN/.test(line.detail))) fail('a query has no index');
         statements.set(sql, db.prepare(sql));
       }
-      return statements.get(sql).all(value);
+      return statements.get(sql).all(...values);
     };
     const T = 'orchestration_v2_projection_';
     const span = "sum((julianday(coalesce(completed_at, 'now')) - julianday(started_at)) * 86400) AS seconds, "
@@ -305,26 +332,43 @@ export function readTimes(data, dbPath) {
     // A built-in sub-agent has no turns of its own, so its start and end are used.
     const worked = id => [turns, native].map(sql => query(sql, id)[0]).find(row => row.n) ?? { seconds: 0, wall: null };
 
-    // The last thing a lead or critic wrote is its report. Reports are optional: without them the card still draws.
+    // Reports are optional and independent of the timing queries.
+    const roots = mainThreads(data);
     const reports = new Map();
     try {
-      const wanted = GROUPS.flatMap(group => data[group]).flatMap(task => [...(task.sessions ?? []).map(item => item[1]), task.rounds?.at(-1)?.reviewed?.[1]]);
-      for (const id of new Set(wanted.filter(id => id && id !== data.thread && !data.threads.includes(id)))) {
-        const last = query(`SELECT created_at AS at, json_extract(payload_json, '$.text') AS text FROM ${T}messages WHERE thread_id = ? AND role = 'assistant' ORDER BY created_at DESC, message_id DESC LIMIT 1`, id)[0];
-        if (last?.text?.trim()) reports.set(id, last);
+      const wanted = GROUPS.flatMap(group => data[group] ?? [])
+        .flatMap(task => [...taskLeads(data, task).map(item => item[1]), lastReview(task)?.[1]]);
+      const child = `SELECT 1 FROM ${T}threads WHERE thread_id = ? AND CASE WHEN json_valid(payload_json) THEN
+        json_extract(payload_json, '$.lineage.relationshipToParent') = 'subagent'
+        OR json_type(payload_json, '$.delegatedFrom') = 'object' END`;
+      const latestRun = `SELECT run_id, status FROM ${T}runs WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 1`;
+      const active = `SELECT 1 FROM ${T}subagents WHERE child_thread_id = ? AND status IN ('queued', 'starting', 'running', 'waiting') LIMIT 1`;
+      const message = `SELECT created_at AS at, streaming, CASE WHEN json_valid(payload_json) THEN
+          substr(json_extract(payload_json, '$.text'), 1, ${REPORT_LIMIT + 1}) END AS text
+        FROM ${T}messages WHERE thread_id = ? AND run_id = ? AND role = 'assistant'
+        ORDER BY created_at DESC, message_id DESC LIMIT 1`;
+      for (const id of new Set(wanted.filter(id => id && !roots.has(id)))) {
+        if (!query(child, id).length || query(active, id).length) continue;
+        const run = query(latestRun, id)[0];
+        if (run?.status !== 'completed') continue;
+        const last = query(message, id, run.run_id)[0];
+        if (last?.streaming === 0 && typeof last.text === 'string' && last.text.trim()) reports.set(id, last);
       }
-    } catch { /* no reports */ }
+    } catch { /* An unavailable report leaves the task readable. */ }
 
-    const opened = query(`SELECT created_at AS at FROM ${T}threads WHERE thread_id = ?`, data.thread)[0]?.at;
-    if (!opened || Number.isNaN(Date.parse(opened))) return null;
-    const roots = new Set([data.thread, ...data.threads]);
-    const ids = new Set(roots);
-    for (const root of roots) for (const row of query(under, root)) ids.add(row.id);
-    let seconds = 0;
-    for (const id of ids) seconds += worked(id).seconds;
-    if (!Number.isFinite(seconds)) return null;
-    const leads = new Map(data.team.filter(lead => lead.thread).map(lead => [lead.thread, worked(lead.thread).wall]));
-    return { opened, seconds, agents: ids.size - roots.size, leads, reports };
+    try {
+      const opened = query(`SELECT created_at AS at FROM ${T}threads WHERE thread_id = ?`, data.thread)[0]?.at;
+      if (!opened || Number.isNaN(Date.parse(opened))) return reports.size ? { reports } : null;
+      const ids = new Set(roots);
+      for (const root of roots) for (const row of query(under, root)) ids.add(row.id);
+      let seconds = 0;
+      for (const id of ids) seconds += worked(id).seconds;
+      if (!Number.isFinite(seconds)) return reports.size ? { reports } : null;
+      const leads = new Map(data.team.filter(lead => lead.thread).map(lead => [lead.thread, worked(lead.thread).wall]));
+      return { opened, seconds, agents: ids.size - roots.size, leads, reports };
+    } catch {
+      return reports.size ? { reports } : null;
+    }
   } catch {
     return null;
   } finally {
@@ -380,7 +424,7 @@ summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:n
 dl{display:grid;grid-template-columns:52px minmax(0,1fr);gap:5px 12px;margin:0;max-width:600px}dt{color:var(--mut)}dd{margin:0}
 .ar{width:10px;height:10px;margin-left:5px;opacity:.6}.here{color:var(--mut)}.btns{align-items:center;display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 0}
 .br{display:flex;gap:6px;align-items:baseline}.br>span:first-child{overflow:hidden;text-overflow:ellipsis}.at{flex:none;font-size:11px;color:var(--mut)}
-.todo{display:flex;gap:10px;padding:7px 10px;border-radius:6px;background:var(--hover);margin-bottom:10px;max-width:none}.todo b{flex:none;font-weight:600}.g>.todo{grid-column:2/-1;margin:7px 0 3px;white-space:normal;background:color-mix(in srgb,var(--wait) 13%,transparent)}.g>.todo b{color:var(--wait)}
+.todo{display:flex;gap:10px;padding:7px 10px;border-radius:6px;background:var(--hover);margin-bottom:10px;max-width:none}.todo>span,dd{overflow-wrap:anywhere}.todo b{flex:none;font-weight:600}.g>.todo{grid-column:2/-1;margin:7px 0 3px;white-space:normal;background:color-mix(in srgb,var(--wait) 13%,transparent)}.g>.todo b{color:var(--wait)}
 .rv{margin-top:12px;background:var(--soft);border-radius:8px}.rv summary{display:flex;gap:8px;align-items:center;height:32px;padding:0 10px}.rv summary b{font-weight:600}.rv summary span{color:var(--mut)}.rv summary::after{content:"Show";margin-left:auto;color:var(--mut)}.rv[open] summary::after{content:"Hide"}.rv p{margin:0;padding:8px 10px;max-width:620px}
 .btn{color:inherit;text-decoration:none;border:1px solid var(--line);border-radius:6px;padding:3px 10px;font-weight:500}.btn.se{background:var(--hover);border-color:transparent}.btn:hover{border-color:var(--mut)}
 .rounds{padding-bottom:6px}
@@ -405,41 +449,72 @@ function link(label, href, style, tail = '') {
   return safe ? `<a class="${style}" href="${e(safe)}" target="_blank" rel="noopener">${e(label)}${tail}</a>` : null;
 }
 
-// Just enough markdown for a report. Everything is escaped first; only http(s) links stay links.
+// Match tokens in raw text and escape their contents exactly once.
 export function markdown(source) {
-  const inline = value => e(value)
-    .replace(/&#96;|`([^`]+)`/g, (all, code) => (code ? `<code>${code}</code>` : all))
-    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
-    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (all, label, href) => link('\0', href.replace(/&#38;/g, '&'), 'lk')?.replace('\0', label) ?? label);
+  const tokens = /`([^`]+)`|\*\*([^*]+)\*\*|\[([^\[\]]+)\]\(([^()\s]+)\)/g;
+  const inline = value => {
+    const parts = [];
+    let end = 0;
+    for (const match of value.matchAll(tokens)) {
+      const [token, code, bold, label, href] = match;
+      parts.push(e(value.slice(end, match.index)),
+        code !== undefined ? `<code>${e(code)}</code>`
+          : bold !== undefined ? `<b>${e(bold)}</b>` : link(label, href, 'lk') ?? e(label));
+      end = match.index + token.length;
+    }
+    return parts.join('') + e(value.slice(end));
+  };
+  const clipped = source.length > REPORT_LIMIT;
+  const lines = source.slice(0, REPORT_LIMIT).split(/\r?\n/);
   const out = [];
   let list = null;
-  const close = () => { if (list) out.push(`</${list}>`); list = null; };
-  const blocks = source.slice(0, 12000).replace(/```json\s[\s\S]*?(```|$)/g, '').split(/(```[\s\S]*?(?:```|$))/);
-  for (const block of blocks) {
-    if (block.startsWith('```')) {
-      close();
-      out.push(`<pre>${e(block.replace(/^```.*\n?|```$/g, '').trimEnd())}</pre>`);
+  let fence = null;
+  let code = [];
+  const pendingJson = [];
+  const flushJson = () => out.push(...pendingJson.splice(0));
+  const closeList = () => { if (list) out.push(`</${list}>`); list = null; };
+  const closeFence = () => {
+    const block = `<pre>${e(code.join('\n').trimEnd())}</pre>`;
+    if (fence === 'json') pendingJson.push(block);
+    else out.push(block);
+    fence = null;
+    code = [];
+  };
+  for (const line of lines) {
+    const marker = line.match(/^ {0,3}```[ \t]*(\w*)[ \t]*$/);
+    if (fence !== null) {
+      if (marker && !marker[1]) closeFence();
+      else code.push(line);
       continue;
     }
-    for (const line of block.split('\n')) {
-      const item = line.match(/^\s*(?:([-*])|\d+[.)])\s+(.*)/);
-      if (item) {
-        const kind = item[1] ? 'ul' : 'ol';
-        if (list !== kind) { close(); out.push(`<${kind}>`); list = kind; }
-        out.push(`<li>${inline(item[2])}</li>`);
-      } else if (line.trim()) {
-        close();
-        const title = line.match(/^#{1,6}\s+(.*)/);
-        out.push(title ? `<p><b>${inline(title[1])}</b></p>` : `<p>${inline(line)}</p>`);
-      }
+    if (marker) {
+      closeList();
+      fence = marker[1].toLowerCase();
+      if (fence !== 'json') flushJson();
+      continue;
+    }
+    if (line.trim()) flushJson();
+    const item = line.match(/^\s*(?:([-*])|\d+[.)])\s+(.*)/);
+    if (item) {
+      const kind = item[1] ? 'ul' : 'ol';
+      if (list !== kind) { closeList(); out.push(`<${kind}>`); list = kind; }
+      out.push(`<li>${inline(item[2])}</li>`);
+    } else {
+      closeList();
+      const title = line.match(/^#{1,6}\s+(.*)/);
+      if (title) out.push(`<p><b>${inline(title[1])}</b></p>`);
+      else if (line.trim()) out.push(`<p>${inline(line)}</p>`);
     }
   }
-  close();
+  closeList();
+  if (fence !== null) closeFence();
+  if (clipped) out.push('<p><em>Report shortened.</em></p>');
   return out.join('');
 }
 
 export function render(data, { env = null, times = null, standalone = false, open = [], now = new Date() } = {}) {
   const here = data.thread;
+  const roots = mainThreads(data);
   // A session in this very thread, or one with no known address, is plain text.
   const sessionLink = ([label, id]) => (id !== here && link(label, threadUrl(env, id), 'lk')) || `<span class="pn">${e(label)}</span>`;
   const sessionButton = ([label, id]) => (id === here ? '<span class="here">Built in this thread</span>'
@@ -452,16 +527,15 @@ export function render(data, { env = null, times = null, standalone = false, ope
     if (!scored.length) return '';
     const rows = task.rounds.map(item => (item.group ? `<div class="rg">${e(item.group)}</div>`
       : `<div class="r"><span class="id">${e(item.round)}</span><span class="fd">${e(item.found)}</span>${sessionLink(item.built)}${sessionLink(item.reviewed)}<span class="n${parseFloat(item.score) >= 9 ? ' ok' : ''}">${e(item.score)}</span></div>`)).join('');
-    return `<details class="rv"${isOpen(task.id)}><summary><b>Reviews</b><span>${scored.length} round${scored.length > 1 ? 's' : ''}, last score ${e(scored.at(-1).score)}</span></summary>${task.how ? `<p>${e(task.how)}</p>` : ''}<div class="rounds"><div class="r rh"><span>Round</span><span>What the review found</span><span>Built by</span><span>Reviewed by</span><span class="n">Score</span></div>${rows}</div></details>`;
+    return `<details class="rv"><summary><b>Reviews</b><span>${scored.length} round${scored.length > 1 ? 's' : ''}, last score ${e(scored.at(-1).score)}</span></summary>${task.how ? `<p>${e(task.how)}</p>` : ''}<div class="rounds"><div class="r rh"><span>Round</span><span>What the review found</span><span>Built by</span><span>Reviewed by</span><span class="n">Score</span></div>${rows}</div></details>`;
   };
 
   // The newest report of the task's leads, or of its last reviewer when this thread did the work.
   const report = task => {
-    if (['Not started', 'Working', 'In review'].includes(task.status)) return '';
     const from = (list, who) => list.map(([name, id]) => ({ who: who ?? name, id, ...times?.reports?.get(id) }))
-      .filter(item => item.text).sort((a, b) => (a.at < b.at ? 1 : -1))[0];
-    const last = task.rounds?.at(-1)?.reviewed;
-    const found = from(task.sessions ?? []) ?? (last && from([last], 'Reviewer'));
+      .filter(item => item.text && !roots.has(item.id)).sort((a, b) => b.at.localeCompare(a.at))[0];
+    const last = lastReview(task);
+    const found = from(taskLeads(data, task)) ?? (last && from([last], 'Reviewer'));
     return found ? `<details class="rv"><summary><b>Report</b><span>${e(found.who)}</span></summary><div class="md">${markdown(found.text)}</div></details>` : '';
   };
 
@@ -485,12 +559,12 @@ export function render(data, { env = null, times = null, standalone = false, ope
   const opened = new Date(times?.opened ?? data.opened);
   const stats = [
     ['Open for', `<b id="age" data-t="${opened.toISOString()}">${duration((now - opened) / 1000)}</b>`],
-    ...(times ? [['Total agent time', `<b>${duration(times.seconds)}</b>`], ['Agents used', `<b>${times.agents}</b>`]] : []),
+    ...(times?.opened ? [['Total agent time', `<b>${duration(times.seconds)}</b>`], ['Agents used', `<b>${times.agents}</b>`]] : []),
     ['Done', `<b>${done} of ${counted.length}</b>`],
     ['Needs you', `<b class="${you ? 'you' : ''}">${you}</b>`],
   ];
   const team = data.team.map(lead => {
-    const wall = times?.leads.get(lead.thread);
+    const wall = times?.leads?.get(lead.thread);
     const time = wall == null ? '–' : wall < 60 ? 'under 1m' : duration(wall - (wall % 60), 2);
     return `<div class="tr"><span class="id">${e(lead.task)}</span>${sessionLink([lead.name, lead.thread])}<span>${e(lead.model ?? '–')}</span><span>${e(lead.status ?? '–')}</span><span class="n">${time}</span></div>`;
   }).join('');
@@ -507,12 +581,12 @@ export function render(data, { env = null, times = null, standalone = false, ope
 
   const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${e(data.project)}</title><style>${CSS}${standalone ? PAGE_CSS : ''}</style></head><body>
 <h1>${e(data.project)}</h1>
-<div class="stats"${times ? '' : ' style="--n:3"'}>${stats.map(([name, value]) => `<div><span>${name}</span>${value}</div>`).join('')}</div><div class="bar"><i style="width:${counted.length ? (100 * done) / counted.length : 0}%"></i></div>
+<div class="stats"${times?.opened ? '' : ' style="--n:3"'}>${stats.map(([name, value]) => `<div><span>${name}</span>${value}</div>`).join('')}</div><div class="bar"><i style="width:${counted.length ? (100 * done) / counted.length : 0}%"></i></div>
 <div class="g cols"><span>#</span><span>Task</span><span>Branch</span><span>Built by</span><span>Reviewed by</span><span class="n">Score</span></div>
 ${sections}${team && `<details class="sec"><summary><b>Team</b><span>${data.team.length} lead${data.team.length > 1 ? 's' : ''}</span></summary>${team}</details>\n`}<script>${CLOCK}</script></body></html>
 `;
   // Closed height at the 728px desktop width. T3 grows the card when a row is opened.
-  const height = 16 + 26 * Math.ceil(data.project.length / 60) + 61 + 13 + 26
+  const height = (standalone ? 32 : 0) + 26 * Math.ceil(data.project.length / 60) + 61 + 13 + 26
     + 3 * 40 + (all.some(task => SECTIONS[2][1].includes(task.status)) ? 40 : 0) + (you ? 6 + all.filter(task => task.status === 'Needs you')
       .reduce((sum, task) => sum + 34 + (task.left ? 24 + 18 * Math.ceil(task.left.length / 95) : 0), 0) : 6)
     + (team ? 40 : 0);

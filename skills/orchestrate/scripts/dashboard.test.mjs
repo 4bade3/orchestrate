@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { applyPatch, duration, escape, fileName, init, load, main, readTimes, render, safeUrl, threadId, threadUrl, update } from './dashboard.mjs';
+import { applyPatch, duration, escape, fileName, init, load, main, markdown, readTimes, render, safeUrl, threadId, threadUrl, update } from './dashboard.mjs';
 
 const script = fileURLToPath(new URL('./dashboard.mjs', import.meta.url));
 const sqlite = process.getBuiltinModule('node:sqlite');
@@ -30,16 +30,68 @@ const cli = (dir, args, { input = '', ...extra } = {}) => spawnSync(process.exec
 test('new tasks are appended with their own numbers, and an update keeps the rest', t => {
   const { file, set } = setup(t);
   assert.deepEqual(set({ asked: [{ task: 'One' }, { task: 'Two' }], extra: [{ task: 'Fix', why: 'It broke' }] }), ['1', '2', 'A']);
-  assert.deepEqual(set({ asked: [{ id: '2', status: 'Working', steps: { local: ['Yes', 'Draft'] } }, { task: 'Three' }] }), ['3']);
-  set({ asked: [{ id: '2', result: 'x', steps: { pr: ['Partly', 'PR #1', 'https://example.com/1'] } }] });
+  assert.deepEqual(set({ asked: [{ id: '2', status: 'Working', branch: 'feat/draft', at: 'Local' }, { task: 'Three' }] }), ['3']);
+  set({ asked: [{ id: '2', result: 'x', at: 'PR #1' }] });
   set({ asked: [{ id: '2', result: null }] });
   const data = load(file);
   assert.deepEqual(data.asked.map(task => [task.id, task.task, task.status]),
     [['1', 'One', 'Not started'], ['2', 'Two', 'Working'], ['3', 'Three', 'Not started']]);
-  assert.deepEqual(Object.keys(data.asked[1].steps), ['local', 'pr']);
+  assert.equal(data.asked[1].branch, 'feat/draft');
+  assert.equal(data.asked[1].at, 'PR #1');
   assert.equal('result' in data.asked[1], false);
   assert.equal(statSync(file).mode & 0o077, 0);
   assert.deepEqual(readdirSync(join(file, '..')), ['root.json']);
+});
+
+test('legacy files keep task identities and upgrade only usable location details', t => {
+  const { file, set } = setup(t);
+  const old = { ...load(file), latest: 'Old line', next: { asked: 7, extra: 2 },
+    asked: [
+      { id: '1', task: 'Merge', status: 'Done', branch: 'feat/old', at: 'Pushed', steps: { main: ['Yes'], pr: ['Merged', 'PR #8', 'https://example.com/8'] } },
+      { id: '2', task: 'Decide', status: 'On hold', branch: 'feat/next', steps: { pr: ['Partly', 'PR #9'] } },
+      { id: '3', task: 'Local', status: 'Working', branch: 'draft', steps: { local: ['Yes'] } },
+      { id: '4', task: 'Remote', status: 'Needs you', left: 'Choose a size.', branch: 'feat/remote', steps: { feature: ['Yes'], main: ['Partly'] } },
+      { id: '5', task: 'Await', status: 'Needs you' },
+      { id: '6', task: 'Unknown branch', status: 'On hold', steps: { pr: ['Yes', 'PR #10'] } },
+    ],
+    extra: [{ id: 'A', task: 'Cleanup', status: 'Done', why: 'Old files', steps: {} }] };
+  const original = JSON.stringify(old);
+  writeFileSync(file, original);
+  const data = load(file);
+  assert.equal(readFileSync(file, 'utf8'), original);
+  assert.deepEqual(data.asked.map(({ id, task }) => [id, task]), old.asked.map(({ id, task }) => [id, task]));
+  assert.deepEqual(data.asked.map(({ status, branch, at }) => [status, branch, at]),
+    [['Done', 'main', undefined], ['Needs you', 'feat/next', 'PR #9'], ['Working', 'draft', 'Local'],
+      ['Needs you', 'feat/remote', 'Pushed'], ['Needs you', undefined, undefined], ['Needs you', undefined, undefined]]);
+  assert.deepEqual(data.asked[0].links, [['PR #8', 'https://example.com/8']]);
+  assert.equal(data.asked[3].left, 'Choose a size.');
+  for (const i of [1, 4, 5]) assert.match(data.asked[i].left, /Confirm/);
+  assert.deepEqual(data.extra, [{ id: 'A', task: 'Cleanup', status: 'Done', why: 'Old files' }]);
+  set({ asked: [{ id: '2', left: 'Pick a plan.' }] });
+  assert.doesNotMatch(readFileSync(file, 'utf8'), /"steps"|"latest"|On hold/);
+});
+
+test('updates require a user action and use branch and optional progress', t => {
+  const { file, set } = setup(t);
+  set({ asked: [{ task: 'One', branch: 'feat/start', at: 'Pushed' }] });
+  for (const [patch, error] of [
+    [{ latest: 'Old format' }, /result.*TLDR/],
+    [{ asked: [{ id: '1', steps: null }] }, /use branch and optional at/i],
+    [{ asked: [{ id: '1', status: 'On hold' }] }, /Needs you.*Working/],
+    [{ asked: [{ id: '1', status: 'Needs you' }] }, /left is missing/],
+    [{ asked: [{ id: '1', branch: null, at: 'Local' }] }, /needs a branch/],
+    [{ asked: [{ id: '1', at: ['Local'] }] }, /must be Local/],
+  ]) assert.throws(() => set(patch), error);
+  set({ asked: [{ id: '1', status: 'Needs you', left: 'Pick a date.', branch: 'feat/new' }] });
+  assert.equal(load(file).asked[0].at, undefined);
+  assert.throws(() => set({ asked: [{ id: '1', left: null }] }), /left is missing/);
+  set({ asked: [{ id: '1', branch: 'feat/replacement', at: 'PR #7' }] });
+  assert.equal(load(file).asked[0].at, 'PR #7');
+  set({ asked: [{ id: '1', branch: 'main', status: 'Done' }] });
+  assert.equal(load(file).asked[0].at, undefined);
+  set({ asked: [{ id: '1', branch: 'feat/other', at: 'Local' }] });
+  set({ asked: [{ id: '1', branch: null }] });
+  assert.equal(load(file).asked[0].at, undefined);
 });
 
 test('extra tasks go from Z to AA', () => {
@@ -113,7 +165,7 @@ test('one lead can cover several tasks, and a link is not a thread id', t => {
 
 test('team rows are matched by thread, and extra threads add up', t => {
   const { file, set } = setup(t);
-  set({ asked: [{ task: 'One' }], team: [{ task: '1', name: 'Lead', thread: 'l1', status: 'Working' }], threads: ['b'], latest: 'x' });
+  set({ asked: [{ task: 'One' }], team: [{ task: '1', name: 'Lead', thread: 'l1', status: 'Working' }], threads: ['b'] });
   set({ team: [{ thread: 'l1', status: 'Done', model: null }], threads: ['b', 'c'], env: 'e' });
   const data = load(file);
   assert.deepEqual(data.team, [{ task: '1', name: 'Lead', thread: 'l1', status: 'Done' }]);
@@ -128,7 +180,7 @@ test('a damaged, foreign or missing file is reported and never overwritten', t =
     JSON.stringify({ ...good, opened: 'soon' }), JSON.stringify({ ...good, next: {} }),
     JSON.stringify({ ...good, asked: [{ id: '1' }] })]) {
     writeFileSync(file, source);
-    assert.throws(() => set({ latest: 'x' }), /damaged and was left/);
+    assert.throws(() => set({}), /damaged and was left/);
     assert.throws(() => init(file, { project: 'Demo', thread: 'root' }), /damaged and was left/);
     assert.equal(readFileSync(file, 'utf8'), source);
   }
@@ -199,7 +251,7 @@ test('durations use the three largest units', () => {
   assert.equal(duration(4380, 2), '1h 13m');
 });
 
-function database(t, { index = true } = {}) {
+function database(t, { index = true, messageIndex = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dashboard-db-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'statev2.sqlite');
@@ -207,11 +259,16 @@ function database(t, { index = true } = {}) {
   const P = 'orchestration_v2_projection_';
   db.exec(`CREATE TABLE ${P}threads (thread_id TEXT PRIMARY KEY, created_at TEXT, payload_json TEXT);
     CREATE TABLE ${P}provider_turns (thread_id TEXT, started_at TEXT, completed_at TEXT);
-    CREATE TABLE ${P}subagents (child_thread_id TEXT, started_at TEXT, completed_at TEXT);
+    CREATE TABLE ${P}subagents (child_thread_id TEXT, started_at TEXT, completed_at TEXT, status TEXT);
+    CREATE TABLE ${P}runs (run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, status TEXT);
+    CREATE TABLE ${P}messages (message_id INTEGER PRIMARY KEY, thread_id TEXT, run_id TEXT, role TEXT,
+      streaming INTEGER, created_at TEXT, payload_json TEXT);
+    CREATE UNIQUE INDEX run_order ON ${P}runs(thread_id, ordinal);
     CREATE INDEX a ON ${P}provider_turns(thread_id); CREATE INDEX b ON ${P}subagents(child_thread_id);`);
+  if (messageIndex) db.exec(`CREATE INDEX message_order ON ${P}messages(thread_id, created_at, message_id)`);
   if (index) db.exec(`CREATE INDEX c ON ${P}threads(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.rootThreadId') END)`);
   const thread = (id, root) => db.prepare(`INSERT INTO ${P}threads VALUES (?, '2026-01-01T00:00:00Z', ?)`).run(id, JSON.stringify({ lineage: { rootThreadId: root } }));
-  const add = (table, id, from, to) => db.prepare(`INSERT INTO ${P}${table} VALUES (?, ?, ?)`).run(id, from, to);
+  const add = (table, id, from, to) => db.prepare(`INSERT INTO ${P}${table} (${table === 'subagents' ? 'child_thread_id' : 'thread_id'}, started_at, completed_at) VALUES (?, ?, ?)`).run(id, from, to);
   for (const [id, root] of [['root', 'root'], ['lead', 'root'], ['native', 'root'], ['other', 'other'], ['child', 'other'], ['stranger', 'stranger']]) thread(id, root);
   const at = minute => `2026-01-01T01:${String(minute).padStart(2, '0')}:00Z`;
   add('provider_turns', 'root', at(0), at(1));
@@ -250,30 +307,103 @@ test('times are left out when T3 data is missing, changed, slow to read or unava
   assert.equal(readTimes(data, path), null);
 });
 
+test('only settled reports from indexed child runs are shown, with reviewer fallback', { skip: !sqlite }, t => {
+  const { file, set } = setup(t);
+  const now = '2026-01-01T01:00:00Z';
+  const fixture = path => {
+    const db = new sqlite.DatabaseSync(path);
+    const P = 'orchestration_v2_projection_';
+    const thread = db.prepare(`INSERT OR REPLACE INTO ${P}threads VALUES (?, ?, ?)`);
+    const run = db.prepare(`INSERT INTO ${P}runs VALUES (?, ?, ?, ?)`);
+    const message = db.prepare(`INSERT INTO ${P}messages VALUES (NULL, ?, ?, 'assistant', ?, ?, ?)`);
+    for (const id of ['old', 'new', 'working', 'active', 'stream', 'reviewer', 'stranger', 'other']) {
+      const lineage = ['stranger', 'other'].includes(id) ? {} : { relationshipToParent: 'subagent' };
+      thread.run(id, now, JSON.stringify({ lineage }));
+      run.run(id, id, 1, 'completed');
+      message.run(id, id, 0, now, JSON.stringify({ text: `Interim ${id}` }));
+      message.run(id, id, 0, id === 'new' ? '2026-01-01T01:01:00Z' : now, JSON.stringify({ text: `Final ${id}` }));
+    }
+    run.run('running', 'working', 2, 'running');
+    message.run('working', 'running', 0, now, '{"text":"Interim working again"}');
+    db.exec(`INSERT INTO ${P}subagents (child_thread_id, status) VALUES ('active', 'running')`);
+    message.run('stream', 'stream', 1, now, '{"text":"Still streaming"}');
+    db.close();
+    return path;
+  };
+  const round = { round: 1, found: 'Pass', built: ['M', null], reviewed: ['M', 'reviewer'], score: '9/10' };
+  set({ threads: ['other'], asked: [
+    { task: 'Leads', status: 'In review', sessions: [['Old lead', 'old'], ['Running lead', 'working']] },
+    { task: 'Reviewer fallback', sessions: [['Active lead', 'active'], ['Stream', 'stream']], rounds: [round, { group: 'Later' }] },
+    { task: 'Main threads', sessions: [['Here', 'root'], ['Other', 'other'], ['Unlisted main', 'stranger']] },
+  ], team: [{ task: '1', name: 'New lead', thread: 'new' }] });
+  const data = load(file);
+  const times = readTimes(data, fixture(database(t)));
+  assert.deepEqual([...times.reports.keys()].sort(), ['new', 'old', 'reviewer']);
+  const { html } = render(data, { times, open: ['all'] });
+  assert.match(html, /<details class="rv"><summary><b>Report<\/b><span>New lead<\/span>.*Final new/);
+  assert.match(html, /<details class="rv"><summary><b>Report<\/b><span>Reviewer<\/span>.*Final reviewer/);
+  assert.doesNotMatch(html, /Interim|Final (?:old|working|active|stream|other|stranger)/);
+  const reportsOnly = readTimes(data, fixture(database(t, { index: false })));
+  assert.ok(render(data, { times: reportsOnly }).html.includes('Final new'));
+  assert.ok(!render(data, { times: reportsOnly }).html.includes('Total agent time'));
+  const noReports = readTimes(data, fixture(database(t, { messageIndex: false })));
+  assert.equal(noReports.reports.size, 0);
+});
+
+test('reports escape markup, allow only safe links and hide trailing JSON fences', () => {
+  const md = markdown([
+    '# Summary', '**It worked**', '- See [docs](https://example.com/?a=1&b=2)',
+    '- [<img src=x>](javascript:alert)', '- `[code](https://example.com)`',
+    '```json', '{"visible":"example"}', '```', 'More detail.',
+    '```JSON', '{"rounds":"hidden"}', '```', '', '```json', '{"more":"hidden"}', '```', ' ',
+  ].join('\n'));
+  assert.match(md, /<p><b>Summary<\/b><\/p><p><b>It worked<\/b><\/p><ul>/);
+  assert.ok(md.includes('href="https://example.com/?a=1&#38;b=2"'));
+  assert.ok(md.includes('&#60;img src=x&#62;'));
+  assert.ok(md.includes('<code>[code](https://example.com)</code>'));
+  assert.ok(md.includes('example') && md.includes('visible'));
+  assert.doesNotMatch(md, /<img|href="javascript|hidden/);
+  assert.match(markdown('<svg onload=attack>'), /&#60;svg/);
+  for (const value of ['['.repeat(1000000), '*'.repeat(1000000), '[link](' + 'a'.repeat(1000000),
+    '\n```json\n' + 'private-rounds'.repeat(100000)]) {
+    const rendered = markdown(value);
+    assert.match(rendered, /Report shortened/);
+    assert.doesNotMatch(rendered, /private-rounds/);
+    assert.ok(rendered.length < 15000);
+  }
+});
+
 // ---- drawing ----
 
 const NOW = new Date('2026-01-01T01:02:03Z');
 
-test('the card counts asked tasks, and shows both groups, the team and the latest line', t => {
+test('the card groups tasks in order, with only the decisions visible by default', t => {
   const { file, set } = setup(t);
   set({
-    asked: [{ task: 'One', status: 'Done', branch: 'main', score: '9/10', built: 'M1' }, { task: 'Two', status: 'Needs you', branch: 'feat/x' },
-      { task: 'Three', status: 'Dropped' }],
-    extra: [{ task: 'More', why: 'It broke', status: 'Needs you' }],
-    team: [{ task: '1', name: 'Lead', thread: 'lead', model: 'M1', status: 'Done' }], latest: 'News',
+    asked: [{ task: 'Shipped', status: 'Done', branch: 'main', score: '9/10', built: 'M1' },
+      { task: 'Decide', status: 'Needs you', branch: 'feat/x', left: 'Choose a limit.' },
+      { task: 'Unused', status: 'Dropped' }, { task: 'Drafting', status: 'Working' },
+      { task: 'Checking', status: 'In review', left: 'Finish review.' }],
+    extra: [{ task: 'Fix clock', why: 'It broke', status: 'Blocked' }, { task: 'Later', why: 'Follow up' }],
+    team: [{ task: '1', name: 'Lead', thread: 'lead', model: 'M1', status: 'Done' }],
   });
   const times = { opened: '2026-01-01T00:00:00Z', seconds: 61, agents: 4, leads: new Map([['lead', 95]]) };
   const { html, height } = render(load(file), { env: ENV, times, now: NOW });
-  for (const part of ['<b>1 of 2</b>', '<b class="you">2</b>', '>1h 2m 3s</b>', '<b>1m 1s</b>', '<b>4</b>', 'You asked for', 'not something you asked for',
-    '<dt>Why</dt><dd>It broke</dd>', '<span class="n">1m</span>', 'Team <span>1 lead</span>', '<b>Latest:</b> News', 'width:50%']) assert.ok(html.includes(part), part);
-  assert.ok(!/<details[^>]* open/.test(html));
-  assert.ok(height > 300 && height < 700);
+  for (const part of ['<b>1 of 4</b>', '<b class="you">1</b>', '>1h 2m 3s</b>', '<b>1m 1s</b>', '<b>4</b>', 'width:25%',
+    '<div class="sec you">', '>For you</b><span>Choose a limit.', '<div class="panel"><span class="todo"><b>Left to do</b>',
+    '<span class="tag">OG</span>', '<span class="tag x">XTR</span>', '<dt>Why</dt><dd>It broke</dd>', '<span class="n">1m</span>']) {
+    assert.ok(html.includes(part), part);
+  }
+  assert.deepEqual([...html.matchAll(/<(?:div class="sh"|summary)><b>(Needs you|Working|Others|Done|Team)<\/b><span>(\d+)/g)]
+    .map(match => match.slice(1)), [['Needs you', '1'], ['Working', '2'], ['Others', '3'], ['Done', '1'], ['Team', '1']]);
+  assert.ok(!/<details[^>]* open|>Status<|var\(--border|border-(top|bottom):/.test(html));
+  assert.ok(height >= 380 && height <= 425);
 });
 
 test('without T3 records the card still draws and leaves those stats out', t => {
   const { file } = setup(t);
   const { html, height } = render(load(file), { now: NOW });
-  for (const part of ['Total agent time', 'Agents used', 'You asked for', 'Team <span>', 'Latest:', 'NaN', 'undefined']) assert.ok(!html.includes(part), part);
+  for (const part of ['Total agent time', 'Agents used', '<b>Others</b>', '<b>Team</b>', 'Latest:', 'NaN', 'undefined']) assert.ok(!html.includes(part), part);
   assert.ok(html.includes('Open for') && html.includes('>1h 2m 3s</b>') && html.includes('0 of 0'));
   assert.ok(height >= 80);
 });
@@ -281,7 +411,7 @@ test('without T3 records the card still draws and leaves those stats out', t => 
 test('sessions link to T3, except this thread and sessions with no known address', t => {
   const { file, set } = setup(t);
   set({ asked: [{ task: 'One', how: 'Fast', sessions: [['Mine', 'root'], ['Lead', 'thread:l1']], links: [['PR #1', 'https://example.com/1']],
-    steps: { pr: ['Merged', 'PR #1', 'https://example.com/1'], main: ['Yes', 'Checks pass'] },
+    branch: 'main',
     rounds: [{ group: 'Run 1' }, { round: 1, found: 'Bug', built: ['M1', 'root'], reviewed: ['M2', 'thread:c1'], score: '7/10' },
       { round: 2, found: 'Passed', built: ['M1', null], reviewed: ['M2', 'thread:c2'], score: '9/10' }] }] });
   const data = load(file);
@@ -291,7 +421,8 @@ test('sessions link to T3, except this thread and sessions with no known address
   assert.ok(html.includes('<span class="pn">M1</span>') && html.includes('2 rounds, last score 9/10'));
   assert.ok(html.includes('<p>Fast</p>') && !html.includes('<dt>How</dt>'));
   assert.equal(html.match(/<details[^>]* open/g).length, 2);
-  assert.equal(html.match(/class="st /g).length, 5);
+  assert.match(html, /<details class="rv"><summary><b>Reviews<\/b>/);
+  assert.doesNotMatch(html, /Latest:|In use|>Where</);
   const plain = render(data).html;
   assert.ok(!plain.includes('app.t3.codes') && plain.includes('<span class="here">Lead</span>'));
   assert.ok(!/href="(?!https?:)/.test(html + plain));
@@ -300,10 +431,10 @@ test('sessions link to T3, except this thread and sessions with no known address
 test('all text is escaped, and a bad link in memory is drawn as text', () => {
   const evil = '"><script>alert(1)</script>\'&';
   assert.equal(escape(evil), '&#34;&#62;&#60;script&#62;alert(1)&#60;/script&#62;&#39;&#38;');
-  const task = { id: evil, task: evil, status: evil, branch: evil, built: evil, reviewed: evil, score: evil, asked: evil, result: evil, how: evil, left: evil,
-    steps: { local: [evil, evil, 't3-thread://x'] }, sessions: [[evil, evil]], links: [[evil, 'javascript:x']],
+  const task = { id: evil, task: evil, status: 'Done', branch: evil, built: evil, reviewed: evil, score: evil, asked: evil, result: evil, how: evil, left: evil,
+    sessions: [[evil, evil]], links: [[evil, 'javascript:x']],
     rounds: [{ group: evil }, { round: evil, found: evil, built: [evil, evil], reviewed: [evil, null], score: evil }] };
-  const data = { project: evil, thread: 'root', opened: NOW.toISOString(), latest: evil, asked: [task], extra: [{ ...task, why: evil }],
+  const data = { project: evil, thread: 'root', opened: NOW.toISOString(), asked: [task], extra: [{ ...task, why: evil }],
     team: [{ task: evil, name: evil, model: evil, status: evil, thread: evil }] };
   const { html } = render(data, { env: evil, now: NOW });
   assert.equal(html.match(/<script/g).length, 1);
