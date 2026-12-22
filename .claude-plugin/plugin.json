@@ -1,7 +1,7 @@
 {
   "name": "orchestrate",
   "version": "0.1.0",
-  "description": "Coordinate agent work with manager, builder, and critic roles.",
+  "description": "Default workflow for changes and deliverables, with seven helper skills and automatic T3 features when available.",
   "author": {
     "name": "4bade3"
   }

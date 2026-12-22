@@ -51,6 +51,26 @@ test('accepts a valid skill with local links, a fragment, and a remote link', t 
   assert.deepEqual(validateSkill(root), []);
 });
 
+test('validates additional skills and their optional metadata and support files', t => {
+  const { root, write } = fixture(t);
+  const helper = 'skills/helper';
+  write(`${helper}/SKILL.md`, manifest.replace('name: orchestrate', 'name: helper')
+    .replace('references/briefs.md', 'scripts/watch'));
+  write(`${helper}/scripts/watch`, '#!/bin/sh\n');
+  assert.deepEqual(validateSkill(root), []);
+
+  const privatePath = ['', 'Users', 'example', 'work'].join('/');
+  write(`${helper}/scripts/watch`, privatePath);
+  write(`${helper}/agents/openai.yaml`, 'interface:\n  display_name: Helper\n');
+  const result = validateSkill(root).join('\n');
+  assert.match(result, /skills.helper.scripts.watch contains a possible personal address or local user path/);
+  assert.match(result, /skills.helper: agents.openai.yaml requires interface.default_prompt/);
+  assert.ok(!result.includes(privatePath));
+
+  rmSync(join(root, helper, 'SKILL.md'));
+  assert.match(validateSkill(root).join('\n'), /Cannot read skills.helper.SKILL.md/);
+});
+
 test('rejects missing delimiters, unsupported keys, duplicate keys, and absent heading', t => {
   const { root, write } = fixture(t);
   for (const [source, message] of [

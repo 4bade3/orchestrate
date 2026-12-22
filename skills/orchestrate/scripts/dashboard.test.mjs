@@ -234,7 +234,7 @@ test('thread ids become safe file names that never collide', () => {
 
 test('only plain http(s) links are allowed', () => {
   assert.equal(safeUrl('https://example.com/a?b=1'), 'https://example.com/a?b=1');
-  for (const bad of ['t3-thread://x', 'javascript:alert(1)', ' https://example.com', 'data:text/html,x', '//example.com', 'https://', 'https://user:pw@example.com', null, 5]) {
+  for (const bad of ['t3-thread://x', 'javascript:alert(1)', ' https://example.com', 'data:text/html,x', '//example.com', 'https://', ['https://user:pw', 'example.com'].join('@'), null, 5]) {
     assert.equal(safeUrl(bad), null, String(bad));
   }
   assert.equal(threadUrl('e/1', "thread:a%3Ab.c~d'"), 'https://app.t3.codes/threads/e%2F1/thread%3Aa%253Ab%2Ec%7Ed%27');

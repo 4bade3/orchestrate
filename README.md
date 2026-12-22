@@ -11,29 +11,46 @@ Give an agent team clear ownership, fresh reviews, and a shared definition of do
 
 CI and stars badges render once the repository is public and GitHub has workflow data.
 
+## What you get
+
+- `orchestrate` coordinates builders and independent critics by default for
+  tasks that change or produce work. Questions, lookups, chat, and single
+  commands skip it.
+- Seven companion skills cover shipping and PR work (`full-send`, `full-stop`,
+  `file-pr`, `babysit-pr`, `leaving-pr-comments`) and independent review
+  (`council`, `sol-loop`).
+- T3 delegation and the task card turn on when their T3 tools are available.
+  Usage routing turns on when T3 can delegate to both Claude and Codex.
+  With one provider, the workflow uses the available delegation path.
+- More builders and review rounds use more quota. Say “skip orchestrate” for
+  one task, or put “skip orchestrate by default” in your persistent agent
+  instructions.
+
 ## Install
 
 The [skills.sh CLI](https://github.com/vercel-labs/skills#readme) requires
-Node.js 22.20 or later. Run `npx skills add` from the target project to install
-there by default. Add `-g` for a user-wide install.
+Node.js 22.20 or later. Run from the target project, or add `-g` for a user-wide
+install. Installing can replace skills with matching names, including the
+tstack originals.
 
-| Host | Install | Verify |
-| --- | --- | --- |
-| skills.sh CLI | Run `npx skills add 4bade3/orchestrate` and select your agent. | Run `npx skills list` from the project and look for `orchestrate`. For a user-wide install, run `npx skills list -g`. |
-| Claude Code | In Claude Code, run `/plugin marketplace add 4bade3/orchestrate`, then `/plugin install orchestrate@orchestrate`. | Start a new session and check that `/orchestrate:orchestrate` appears in the slash-command menu. |
-| Codex | Run `npx skills add 4bade3/orchestrate -a codex`. | Start a new session in the project, type `$`, and look for `orchestrate` in the skill picker. |
-
-For a manual Codex installation, clone the repository and copy the whole skill
-into your user skills directory. Use an unused destination or review your
-existing copy before updating it.
+Install the whole set for both agents, or select just one skill:
 
 ```sh
-git clone https://github.com/4bade3/orchestrate && cd orchestrate
-mkdir -p ~/.agents/skills
-cp -R skills/orchestrate ~/.agents/skills/
+npx skills add 4bade3/orchestrate --agent claude-code codex --skill '*' --yes
+npx skills add 4bade3/orchestrate --agent claude-code codex --skill full-stop --yes
 ```
 
-Invoke the skill with `/orchestrate:orchestrate` in Claude Code or `$orchestrate`
+For a local checkout, replace `4bade3/orchestrate` with its absolute path.
+Run `npx skills list` (add `-g` for user-wide installs) to verify the skills.
+
+To install the full Claude Code plugin, run
+`/plugin marketplace add 4bade3/orchestrate`, then
+`/plugin install orchestrate@orchestrate`. Start a new session and look for
+`/orchestrate:orchestrate` and the companion commands, such as
+`/orchestrate:full-stop`.
+
+Invoke with `/orchestrate` in Claude Code,
+`/orchestrate:orchestrate` if installed as a Claude plugin, or `$orchestrate`
 in Codex. You can also ask your agent directly.
 
 > Use orchestrate to add rate limiting to the public API. Use rl3 for the
@@ -42,7 +59,7 @@ in Codex. You can also ask your agent directly.
 The core workflow runs on one provider using its native agent tool. If the
 host cannot spawn agents, it performs the work and checks itself. The report
 records whether a fresh critic reviewed the result. No Node.js setup is
-needed to read the skill. The optional usage gate needs Node.js 22 or newer.
+needed to read the skill. The usage gate and dashboard need Node.js 22 or newer.
 
 ## How it works
 
@@ -65,7 +82,7 @@ flowchart TD
     S -- "Report cap or escalate stall" --> L0
 ```
 
-Use L0 → L1 only with Add-on B or a host known to support nested spawns. Otherwise, L0 acts as L1 and starts L2 builders and fresh L2 critics directly.
+Use L0 → L1 only with T3 Code delegation or a host known to support nested spawns. Otherwise, L0 acts as L1 and starts L2 builders and fresh L2 critics directly.
 
 L0 assigns independent tasks in parallel. Whoever acts as L1 gives each builder
 and critic a brief with the goal, relevant files, and checks. Critics rank findings as
@@ -105,24 +122,17 @@ The host supports direct spawns only.
 5. **L0** combines both tasks, runs the API tests, and reports each score
    and round count.
 
-## Optional add-ons
+## Automatic add-ons
 
-- **A · Usage routing.** Ask the agent to enable Add-on A for the task. The
-  script uses local quota records to recommend Claude or Codex and split
-  parallel batches. Run it before each spawn or batch. The
-  [usage gate guide](skills/orchestrate/scripts/README.md) explains the input
-  records, routing rule, and optional hooks.
-- **B · T3 Code delegation.** Ask the agent to enable Add-on B when your
-  host exposes T3 delegation. The agent finds the newest version of each
-  model variant in the live catalog. It uses T3 for nested or cross-provider
-  delegation and when the native tool cannot set the exact model or effort,
-  as described in the
-  [skill](skills/orchestrate/SKILL.md#add-on-b-t3-code-delegation).
-  Use both add-ons if you want T3 to carry out usage-based provider choices.
-
-- **C · Task dashboard.** Ask to follow the work on one card. The manager keeps
-  a small task file and draws the card in your own thread when something
-  changes. See [Task dashboard](#task-dashboard).
+- **Usage routing.** With both providers available through T3, the workflow
+  runs the [usage gate](skills/orchestrate/scripts/README.md) before each spawn
+  or batch. It uses local quota records and still picks a provider when usage
+  is unknown.
+- **T3 Code delegation.** With the T3 delegate tool, the workflow uses the
+  live model catalog and delegates nested or cross-provider tasks through
+  T3. On other hosts, it uses native agents when available.
+- **Task dashboard.** With T3 rendering tools, the manager draws the task
+  card automatically. Outside T3, ask for a standalone card.
 
 Edit the [model table](skills/orchestrate/references/models.md) to match
 your available models. It names variants (Opus, Sonnet, Sol, Terra), and the
@@ -133,7 +143,7 @@ skill to rule out.
 
 ## Task dashboard
 
-With Add-on C, L0 draws one card of all your tasks in the thread you are
+When the dashboard is active, L0 draws one card of all your tasks in the thread you are
 already in. It needs Node.js 22 or newer.
 
 ![Sample task card with every row closed](docs/dashboard-sample.png)
@@ -175,7 +185,7 @@ made-up data.
 
 | Approach | Fits | Trade-off |
 | --- | --- | --- |
-| Direct or ad hoc work | A small fix, a lookup, or an exploratory task | Low overhead with ownership and acceptance criteria decided as you go |
+| Direct or ad hoc work | A lookup, an exploratory task, or a small fix where you say “skip orchestrate” | Low overhead with ownership and acceptance criteria decided as you go |
 | Plain review loop | One builder needs repeated feedback on a single deliverable | Simple to run with coordination handled separately if the work grows |
 | Orchestrate | Multiple workstreams or work that needs an independent reviewer | Clear ownership and stopping rules with more briefing and review time |
 
@@ -194,20 +204,20 @@ Put the outcome and constraints in your request. The agent can use the
 [brief templates](skills/orchestrate/references/briefs.md) to pass them along.
 
 **Does installing the skill add hooks?**  
-The skill and Claude plugin install without hooks. The usage gate guide
-shows how to add hooks if you enable usage routing.
+Installing adds no hooks and changes no settings. Routing runs without hooks.
+The usage gate guide shows how to add optional hooks.
 
 ## Repository layout
 
 ```text
-skills/orchestrate/
-├── SKILL.md              # Workflow and optional add-ons
-├── agents/openai.yaml    # Codex display metadata
-├── references/           # Brief templates and editable model defaults
-└── scripts/              # Usage gate, dashboard renderer, tests, and setup guide
+skills/                   # Eight independently installable skills
+└── orchestrate/
+    ├── SKILL.md          # Workflow and automatic add-ons
+    ├── agents/openai.yaml # Codex display metadata
+    ├── references/     # Brief templates and editable model defaults
+    └── scripts/         # Usage gate, dashboard renderer, tests, and setup guide
 .claude-plugin/           # Claude Code plugin and marketplace manifests
 scripts/                  # Skill validator and tests
-docs/research.md          # Sourced notes on skill repo layouts and registration
 .github/                  # CI and contribution templates
 ```
 
@@ -216,4 +226,6 @@ docs/research.md          # Sourced notes on skill repo layouts and registration
 See [CONTRIBUTING.md](CONTRIBUTING.md) for local checks, [SECURITY.md](SECURITY.md)
 for security reports, and [CHANGELOG.md](CHANGELOG.md) for release notes.
 
-[MIT license](LICENSE).
+[MIT license](LICENSE). The seven companion skills are modified copies of
+[tstack](https://github.com/t3dotgg/tstack), Copyright (c) 2026 Theo Browne.
+Their MIT notice ships in each skill folder.

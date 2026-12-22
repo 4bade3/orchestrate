@@ -1,13 +1,14 @@
 ---
 name: orchestrate
-description: Coordinates multi-step work through manager, builder, and critic roles. Use when the user asks to orchestrate a task, use manager mode, divide work among agents, run a builder and critic loop, or apply a review override such as rl0, rl3, rl-1, or rl-1max. Use when a delegation brief specifies L0, L1, or L2.
+description: Default workflow for tasks that change or produce work. Skip questions, lookups, chat, and single commands. Use when the user asks to orchestrate a task, use manager mode, divide work among agents, run a builder and critic loop, or apply a review override such as rl0, rl3, rl-1, or rl-1max. Use when a delegation brief specifies L0, L1, or L2.
 ---
 
 # Orchestrate
 
 Assign work through manager, task lead, and builder or critic roles. Use a
-builder/critic loop to check the result. One provider is enough. Add-ons A
-and B are optional.
+builder/critic loop to check the result. One provider is enough.
+
+Say “skip orchestrate” for one task, or “skip orchestrate by default” in your persistent agent instructions.
 
 ## 1. Know your level
 
@@ -40,10 +41,10 @@ where the host supports them, and give each child its own brief.
 
 ## 3. Start agents
 
-Use the host's native tool by default: Claude Code's Agent (or Task on older
-hosts) or Codex's `spawn_agent`. Follow the host's available settings and any
-user limits on delegation. With Add-on B, follow its delegation instructions.
-Without Add-on B, use native tools for L0 → L1 only if the host is known to
+When `delegate_task` is available, use the T3 delegation rules below.
+Otherwise use Claude Code's Agent (or Task on older hosts) or Codex's
+`spawn_agent`. Honor host and user limits on delegation. Use native tools for
+L0 → L1 only if the host is known to
 let L1 spawn its own children. On a host with direct spawns only, or when
 nesting support is unknown, L0 acts as L1 and starts L2 builders and a fresh
 L2 critic for each review round. If no spawn tool is available, do the work
@@ -104,10 +105,11 @@ reply and mention any provider blocks or material gaps in the TLDR.
 
 ## Add-on A: usage routing
 
-Enable this when both providers are available and you want to route work by
-subscription usage. It needs Node.js and readable local usage records. Run
-the gate before each spawn or batch, replacing `<skill-dir>` with the
-installed skill directory.
+Route automatically when T3 can delegate to both Claude and Codex. Confirm
+both are usable via the live provider capabilities. Use the available
+provider when only one is usable. If Node.js or the script is unavailable,
+use the available delegation path without quota routing. Run the gate before
+each spawn or batch, replacing `<skill-dir>` with the installed skill directory.
 
 - Starting from Claude Code: `node <skill-dir>/scripts/usage-gate.mjs`.
 - Starting from Codex: `node <skill-dir>/scripts/usage-gate.mjs --prefer=claude`.
@@ -115,7 +117,9 @@ installed skill directory.
 Use `recommend` for one spawn and `shares` for a batch. For example, a 60/40
 split of five gives three and two. Round to the nearest whole count and give
 an extra slot in a tie to the recommended provider. Unknown usage is
-represented by `null`. A null recommendation means both providers are blocked.
+represented by `null` and does not block work. If both readings are unknown
+the gate uses its preferred provider. A null recommendation means both
+providers are blocked.
 
 A provider is blocked at 90% of its five-hour window or 98% of its weekly
 window, or after a real limit rejection. Leave a rejecting provider out until
@@ -131,13 +135,14 @@ and optional hooks.
 
 ## Add-on B: T3 Code delegation
 
-Enable this if your host exposes T3 Code delegation. Use `delegate_task` for
+Use this whenever the host exposes T3 Code delegation. Use `delegate_task` for
 L0 → L1 so an L1 can start children. For L1 → L2, use the native tool for the
 same provider when it can set the requested model and effort. A tool that
 takes only aliases, such as Claude Code's Agent, cannot set an exact version.
 If the native tool cannot set both, use `delegate_task` when the live T3
 catalog supports those settings. Use `delegate_task` for cross-provider work.
-Add-on A can choose the provider and is optional.
+When both providers are usable through T3, Add-on A chooses the provider.
+If T3 cannot handle a delegation, use a permitted native tool if available.
 
 Before you first spawn a variant, find its newest version with
 `orchestrator_capabilities` and `search`, as [models.md](references/models.md)
@@ -153,8 +158,9 @@ top-level threads for user work.
 
 ## Add-on C: task dashboard
 
-Enable this with Add-on B, or when the user wants to follow the work on one
-card. It needs Node.js 22 or newer.
+Use the card automatically when T3's rendering tools are available. Outside
+T3, use it on request. It needs Node.js 22 or newer. If you cannot draw the card,
+continue with the workflow and report in the thread.
 
 L0 draws one card of all tasks in the user's own thread and answers under it.
 Read [dashboard.md](references/dashboard.md) before you create the task file: it has the

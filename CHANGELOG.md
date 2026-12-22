@@ -7,6 +7,8 @@ and [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Bundle seven helper skills, each with its upstream MIT license.
+
 - Add-on C, a task dashboard. The manager draws one card of all tasks in the
   user's own thread when something changes, with a fixed reply format under it.
 - `dashboard.mjs`, a dependency-free script that stores the tasks in one file
@@ -16,6 +18,10 @@ and [Semantic Versioning](https://semver.org/).
   in a fenced JSON block.
 
 ### Changed
+
+- Use orchestrate by default for changes and deliverables. Detect T3 delegation,
+  usage routing, and the task dashboard when their prerequisites are available.
+- Validate every bundled skill on Node.js 22 and 24.
 
 - Fold older cards when a newer card appears in the same thread. Draw a new
   card when a change is visible to the user.

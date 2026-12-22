@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const skillName = /^[a-z0-9-]{1,64}$/;
@@ -177,7 +177,6 @@ function validateReadme(source, marketplace, errors) {
 
 export function validateSkill(root) {
   const errors = [];
-  const directory = resolve(root, 'skills/orchestrate');
 
   function read(path, check, label = path) {
     let source;
@@ -193,10 +192,49 @@ export function validateSkill(root) {
     check(source);
   }
 
-  read('skills/orchestrate/SKILL.md', source => {
-    validateReferences(validateFrontmatter(source, directory, errors), directory, errors);
-  });
-  read('skills/orchestrate/agents/openai.yaml', source => validateInterface(source, errors));
+  function validateDirectory(path) {
+    const directory = resolve(root, path);
+    const skillPath = join(path, 'SKILL.md');
+    read(skillPath, source => {
+      const skillErrors = [];
+      validateReferences(validateFrontmatter(source, directory, skillErrors), directory, skillErrors);
+      errors.push(...skillErrors.map(error => `${path}: ${error}`));
+    });
+
+    const interfacePath = join(path, 'agents/openai.yaml');
+    if (basename(path) === 'orchestrate' || existsSync(resolve(root, interfacePath))) {
+      read(interfacePath, source => {
+        const interfaceErrors = [];
+        validateInterface(source, interfaceErrors);
+        errors.push(...interfaceErrors.map(error => `${path}: ${error}`));
+      });
+    }
+
+    function scanSupportFiles(folder) {
+      for (const entry of readdirSync(resolve(root, folder), { withFileTypes: true })) {
+        const child = join(folder, entry.name);
+        if (entry.isDirectory()) scanSupportFiles(child);
+        else if (entry.isSymbolicLink()) errors.push(`${path} must contain only self-contained files`);
+        else if (entry.isFile() && child !== skillPath && child !== interfacePath) read(child, () => {});
+      }
+    }
+
+    scanSupportFiles(path);
+  }
+
+  const skills = resolve(root, 'skills');
+  if (!existsSync(skills) || !statSync(skills).isDirectory()) {
+    errors.push('Cannot read skills directory');
+  } else {
+    const entries = readdirSync(skills, { withFileTypes: true });
+    if (!entries.some(entry => entry.name === 'orchestrate' && entry.isDirectory())) {
+      errors.push('Cannot read skills/orchestrate');
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory()) validateDirectory(join('skills', entry.name));
+      else if (entry.isSymbolicLink()) errors.push('Skills must be self-contained directories');
+    }
+  }
 
   function readManifest(path, check, label = path) {
     read(path, source => {
@@ -261,6 +299,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   if (errors.length) {
     process.exitCode = 1;
   } else {
-    console.log('Skill and plugin manifests passed validation.');
+    console.log('Skills and plugin manifests passed validation.');
   }
 }

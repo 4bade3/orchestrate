@@ -1,6 +1,6 @@
 {
   "name": "orchestrate",
-  "description": "A skill for delegating work and reviewing the result.",
+  "description": "Default workflow for changes and deliverables, with seven helper skills and automatic T3 features when available.",
   "owner": {
     "name": "4bade3"
   },
