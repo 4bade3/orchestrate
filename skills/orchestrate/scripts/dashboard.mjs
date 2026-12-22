@@ -768,8 +768,12 @@ export function stages(repo, branches, { gh = true, main, staging } = {}) {
   const patchId = diff => (diff ? run('git', ['patch-id', '--stable'], diff)?.split(/\s/)[0] || null : null);
   // Read-only "is this branch's change already in base?" for squash or rebase merges: merging it
   // into base would leave base's tree unchanged, or its whole diff matches one commit on base.
+  // A ref whose net change from the merge base is empty (commit then revert, a merge of main) has
+  // nothing to land, so it is never "in" base by content.
   const contentIn = (ref, base) => {
     if (!base) return false;
+    const mb0 = git('merge-base', base, ref);
+    if (!mb0 || git('diff', '--name-only', mb0, ref) === '') return false;
     const tree = git('merge-tree', '--write-tree', base, ref)?.split('\n')[0];
     if (tree && tree === git('rev-parse', `${base}^{tree}`)) return true;
     const mb = git('merge-base', base, ref);
@@ -806,6 +810,18 @@ export function stages(repo, branches, { gh = true, main, staging } = {}) {
   // local main ahead of its remote: rows that reach Main only through it still need a push
   const localMain = has(`refs/heads/${mainName}`) ? `refs/heads/${mainName}` : null;
   const mainAhead = !!(localMain && mainRef && mainRef !== localMain && count(`${mainRef}..${localMain}`) > 0);
+  const isAnc = (c, r) => git('merge-base', '--is-ancestor', c, r) != null;
+  // merged with a merge commit: the tip is a later parent of a merge on main's first-parent chain
+  // whose subject names the branch ("Merge branch 'x'", "Merge pull request #N from o/x"). A branch
+  // only created from a merged tip, or fast-forwarded into main, has no such merge.
+  const reEsc = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const merges = new Map();
+  const mergedByCommit = (b, tip, m) => {
+    if (!merges.has(m)) merges.set(m, (git('log', '--first-parent', '--merges', '--max-count=500', '--format=%P%x09%s', m) ?? '').split('\n').filter(Boolean)
+      .map(l => { const [ps, ...rest] = l.split('\t'); return { parents: ps.split(' ').slice(1), subject: rest.join('\t') }; }));
+    const re = new RegExp(`(^|[\\s'"/])${reEsc(b)}($|[\\s'"])`);
+    return merges.get(m).some(x => x.parents.includes(tip) && re.test(x.subject));
+  };
   const OWN = /^(commit( \([^)]*\))?|cherry-pick|revert|am):|^(merge|pull)\b[^:]*: Merge made by/;
   const name = web ? web.split('/').pop() : basename(resolve(repo));
   const out = { repo: web ?? name, main: mainName, staging: stagingName, branches: [], where: [], prs: [] };
@@ -834,36 +850,55 @@ export function stages(repo, branches, { gh = true, main, staging } = {}) {
       // (`git worktree add -b X <path> origin/main`).
       const own = mainRefs.length ? Math.min(...mainRefs.map(m => count(`${m}..${ref}`))) : 0;
       const wasPushed = !!remoteRef || git('config', '--get', `branch.${b}.merge`) === `refs/heads/${b}`;
-      let noWork = false;
-      if (mainRefs.length && own === 0 && !prStage) {
-        noWork = true;
+      // commits ahead of main that add nothing to a main (commit then revert, a --no-ff merge of main,
+      // or work squashed into main and then synced back): judged like a branch with nothing ahead,
+      // but only own commits that landed in a main count as work
+      const netEmpty = own > 0 && mainRefs.length > 0 && mainRefs.some(m => { const mb = git('merge-base', m, ref); return !!mb && git('diff', '--name-only', mb, ref) === ''; });
+      let noWork = false, landedIn = null;
+      if (b === mainName) { /* the main branch itself: always Main, see below */ }
+      else if (mainRefs.length && (own === 0 || netEmpty) && !prStage) {
+        let shas = [];
         if (local) {
           // newest first; a commit replaced by the `commit (amend)` right after it no longer counts
           const log = (git('reflog', 'show', '--format=%H %gs', ref) ?? '').split('\n')
             .map(l => /^([0-9a-f]{40}) (.*)$/.exec(l)).filter(Boolean);
-          const shas = [...new Set(log.filter((x, i) => OWN.test(x[2]) && !(i > 0 && log[i - 1][2].startsWith('commit (amend)'))).map(x => x[1]))];
-          const isAnc = (c, r) => git('merge-base', '--is-ancestor', c, r) != null;
-          const landed = c => mainRefs.some(m => isAnc(c, m) || contentIn(c, m));
-          noWork = !(shas.some(c => isAnc(c, ref)) || shas.some(landed));
+          shas = [...new Set(log.filter((x, i) => OWN.test(x[2]) && !(i > 0 && log[i - 1][2].startsWith('commit (amend)'))).map(x => x[1]))];
         }
+        const tip = git('rev-parse', ref);
+        landedIn = mainRefs.filter(m => shas.some(c => isAnc(c, m) || contentIn(c, m)));
+        const evidence = own === 0
+          ? shas.some(c => isAnc(c, ref)) || landedIn.length > 0 || mainRefs.some(m => isAnc(ref, m) && mergedByCommit(b, tip, m))
+          : landedIn.length > 0;
+        noWork = !evidence;
+        if (own === 0) landedIn = null; // in main by ancestry: the usual checks below apply
       }
       const unpushed = remoteRef ? info.ahead > 0 : local && info.commits > 0;
-      const inMain = mainRefs.some(m => git('merge-base', '--is-ancestor', ref, m) != null || (count(`${m}..${ref}`) > 0 && contentIn(ref, m)));
-      const inStaging = stagingRef && (git('merge-base', '--is-ancestor', ref, stagingRef) != null || contentIn(ref, stagingRef));
-      info.stage = info.dirty || (noWork && !wasPushed) ? 'local' : noWork ? 'feature'
+      const inMain = mainRefs.some(m => isAnc(ref, m) || (count(`${m}..${ref}`) > 0 && contentIn(ref, m)));
+      const inStaging = stagingRef && (isAnc(ref, stagingRef) || contentIn(ref, stagingRef));
+      info.stage = b === mainName ? 'main'
+        : info.dirty || (noWork && !wasPushed) ? 'local' : noWork ? 'feature'
         // merged PR whose remote branch is gone (or matches): main/staging even if a squash left it "ahead"
-        : prStage && (!remoteRef || info.ahead === 0) ? prStage
-          : remoteRef && info.ahead > 0 ? 'local'
-            : inMain ? 'main' : inStaging ? 'staging' : unpushed ? 'local' : 'feature';
+          : prStage && (!remoteRef || info.ahead === 0) ? prStage
+            : remoteRef && info.ahead > 0 ? 'local'
+              : landedIn?.length ? 'main'
+                : inMain ? 'main' : inStaging ? 'staging' : unpushed ? 'local' : 'feature';
       // in the local main only (not yet in its remote): still Main, flagged so render asks for a push
-      if (info.stage === 'main' && mainAhead && !prStage)
-        info.unpushed = git('merge-base', '--is-ancestor', ref, mainRef) == null && !contentIn(ref, mainRef);
+      if (b === mainName) info.unpushed = mainAhead;
+      else if (info.stage === 'main' && mainAhead && !prStage)
+        info.unpushed = landedIn?.length ? !landedIn.includes(mainRef) : !isAnc(ref, mainRef) && !contentIn(ref, mainRef);
     } else if (pr?.state === 'merged') info.stage = pr.base && pr.base === stagingName ? 'staging' : 'main';
     // deleted locally and on the remote with no merged PR: merged-then-deleted or abandoned work.
-    // Its old tip is unknown, so the board drops its row (merged work is already on main).
+    // Its old tip is unknown, so the board drops its row (merged work is already on main). If the
+    // local main is ahead of its remote, the work may live only there (`merge --no-ff x; branch -d x`),
+    // so a repo-level row for main (unpushed) takes its place and keeps "Push main" until main is
+    // pushed; never the gone branch's own row as Main, since it may have been abandoned.
     else info.gone = true;
     out.branches.push(info);
-    if (info.gone) out.where.push({ id: `${name}:${b}`, branch: b, _remove: true });
+    if (info.gone) {
+      out.where.push({ id: `${name}:${b}`, branch: b, _remove: true });
+      if (mainAhead && !branches.includes(mainName) && !out.where.some(w => w.id === `${name}:${mainName}`))
+        out.where.push({ id: `${name}:${mainName}`, label: mainName, branch: mainName, stage: 'main', unpushed: true, ...(web ? { href: web } : {}) });
+    }
     if (info.stage) out.where.push({
       id: `${name}:${b}`, label: b, branch: b, stage: info.stage, ...(pr?.state === 'closed' ? { closed: true } : {}),
       ...(info.stage === 'main' ? { unpushed: !!info.unpushed } : {}),
