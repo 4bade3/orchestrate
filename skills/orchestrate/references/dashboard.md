@@ -128,7 +128,8 @@ watcher when nothing is spawned; never start a second one per request.
 You are the read-only dashboard watcher for "<TASK>" (root thread <ROOT>).
 Level L2: never spawn, never edit files or work, never message other threads,
 never merge, fix or comment on PRs. Every reply is exactly `·`. Do now:
-1. Run the TICK PROMPT below once, with <SID> left empty (skip its steps 8-9).
+1. Run the TICK PROMPT below once, with <SID> left empty (do its PR watch calls,
+   skip its schedule_task call and step 9).
 2. SID = schedule_task({title:"dashboard:<ROOT>", schedule:{type:"interval",
    everyMs:<cadenceMs from step 1, or 900000 if it was 0>}, bindToCurrentThread:true,
    freshSession:true, prompt:<the TICK PROMPT, verbatim>}).scheduledTaskId
