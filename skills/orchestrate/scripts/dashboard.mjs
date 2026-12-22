@@ -42,6 +42,7 @@ const FAILED = new Set(['failed', 'interrupted', 'rolled_back', 'cancelled']);
 export const ROW_H = 28;
 export const CADENCE_ACTIVE = 900000;
 export const CADENCE_IDLE = 3600000;
+export const CADENCE_CONFIRM = 300000; // first end:true render: re-check soon so `done` is confirmed
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const ts = v => (typeof v === 'number' ? v : v == null || v === '' ? NaN : Number.isNaN(+v) ? Date.parse(v) : +v);
 
@@ -70,7 +71,9 @@ export function statusOf(t) {
   if (s === 'waiting') return 'waiting';
   if (FAILED.has(s)) return 'failed';
   if (s === 'completed') return 'done';
-  return t.settled ? 'done' : 'waiting'; // idle
+  // idle with nothing pending (no background tasks, thread wait or input) has finished its turn
+  if (s === 'idle' && !((Array.isArray(p) ? p.length : Number(p) || 0) > 0 || t.blockedOnThreadWait)) return 'done';
+  return t.settled ? 'done' : 'waiting';
 }
 
 const SCORE_RE = /\s*(?:[·|]\s*|\(\s*)(\d+(?:\.\d+)?)\s*\/\s*10\s*\)?/;
@@ -706,7 +709,8 @@ export function renderState(state, opts = {}) {
   const final = state.endTicks >= 2 || !!state.model.final;
   const r = renderModel(m, { ...opts, final });
   const prev = state.cadenceMs;
-  state.cadenceMs = final ? 0 : ev.cadenceMs;
+  // 0 only once done; while end is true but unconfirmed, tick again in 5 min to confirm it
+  state.cadenceMs = final ? 0 : ev.end ? CADENCE_CONFIRM : ev.cadenceMs;
   // PR watches: list each open PR until merge gets {"watched":[url]}; list merged or closed ones (all
   // of them at the end) until merge gets {"unwatched":[url]}. Render itself never marks them.
   const watched = new Set(arr(state.watched));
@@ -769,6 +773,8 @@ export function stages(repo, branches, { gh = true, main, staging } = {}) {
   const mainName = main ?? head?.slice(remote.length + 1) ?? ['main', 'master'].find(b => has(`refs/heads/${b}`) || (remote && has(`refs/remotes/${remote}/${b}`))) ?? 'main';
   const R = b => (remote && has(`refs/remotes/${remote}/${b}`) ? `${remote}/${b}` : has(`refs/heads/${b}`) ? b : null);
   const mainRef = R(mainName);
+  // local worktree merges land in the local main before any push, so it counts as Main too
+  const mainRefs = [...new Set([mainRef, has(`refs/heads/${mainName}`) ? `refs/heads/${mainName}` : null].filter(Boolean))];
   const stagingName = staging ?? ['staging', 'develop', 'dev'].find(b => remote && has(`refs/remotes/${remote}/${b}`)) ?? null;
   const stagingRef = stagingName ? R(stagingName) : null;
   const current = git('rev-parse', '--abbrev-ref', 'HEAD');
@@ -788,10 +794,16 @@ export function stages(repo, branches, { gh = true, main, staging } = {}) {
       info.ahead = local ? (remoteRef ? count(`${remoteRef}..${b}`) : mainRef ? count(`${mainRef}..${b}`) : 1) : 0;
       info.commits = mainRef ? count(`${mainRef}..${ref}`) : 0;
       const prStage = pr?.state === 'merged' ? (pr.base && pr.base === stagingName ? 'staging' : 'main') : null;
-      // a local branch that never had an upstream and has no commits of its own is new work, not Main
-      const fresh = local && !remoteRef && !pr && info.commits === 0 && git('config', '--get', `branch.${b}.merge`) == null;
+      // A local, never-pushed branch with no commits ahead of main is new work (Local) only if it
+      // never had a commit of its own: its reflog holds nothing but "branch: Created from". Any
+      // commit, merge or reset there means its work is already in main (fast-forward or --no-ff
+      // merge). Without a reflog (core.logAllRefUpdates off) it stays Local, the safe side.
+      const own = mainRefs.length ? Math.min(...mainRefs.map(m => count(`${m}..${ref}`))) : 0;
+      const log = local && !remoteRef && !pr && own === 0 && git('config', '--get', `branch.${b}.merge`) == null
+        ? (git('reflog', 'show', '--format=%gs', `refs/heads/${b}`) ?? '').split('\n').filter(Boolean) : null;
+      const fresh = !!log && log.every(l => l.startsWith('branch: Created from'));
       const unpushed = remoteRef ? info.ahead > 0 : local && info.commits > 0;
-      const inMain = mainRef && (git('merge-base', '--is-ancestor', ref, mainRef) != null || (info.commits > 0 && contentIn(ref, mainRef)));
+      const inMain = mainRefs.some(m => git('merge-base', '--is-ancestor', ref, m) != null || (count(`${m}..${ref}`) > 0 && contentIn(ref, m)));
       const inStaging = stagingRef && (git('merge-base', '--is-ancestor', ref, stagingRef) != null || contentIn(ref, stagingRef));
       info.stage = info.dirty || fresh ? 'local'
         // merged PR whose remote branch is gone (or matches): main/staging even if a squash left it "ahead"
@@ -799,7 +811,11 @@ export function stages(repo, branches, { gh = true, main, staging } = {}) {
           : remoteRef && info.ahead > 0 ? 'local'
             : inMain ? 'main' : inStaging ? 'staging' : unpushed ? 'local' : 'feature';
     } else if (pr?.state === 'merged') info.stage = pr.base && pr.base === stagingName ? 'staging' : 'main';
+    // deleted locally and on the remote with no merged PR: merged-then-deleted or abandoned work.
+    // Its old tip is unknown, so the board drops its row (merged work is already on main).
+    else info.gone = true;
     out.branches.push(info);
+    if (info.gone) out.where.push({ id: `${name}:${b}`, branch: b, _remove: true });
     if (info.stage) out.where.push({
       id: `${name}:${b}`, label: b, branch: b, stage: info.stage, ...(pr?.state === 'closed' ? { closed: true } : {}),
       ...(web ? { href: info.stage === 'main' && !pr ? web : pr?.url ?? `${web}/tree/${b}` } : {}),

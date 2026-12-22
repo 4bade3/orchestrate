@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   statusOf, parseTitle, shortModel, buildTree, fmt, fmtShort, render, renderModel, normalize, evaluate, stats, safeHref, threadHref, known,
-  emptyState, loadState, changed, mergePatch, renderState, stages, prFromGh, fromSnapshot, CADENCE_ACTIVE, CADENCE_IDLE,
+  emptyState, loadState, changed, mergePatch, renderState, stages, prFromGh, fromSnapshot, CADENCE_ACTIVE, CADENCE_IDLE, CADENCE_CONFIRM,
 } from './dashboard.mjs';
 
 const script = fileURLToPath(new URL('./dashboard.mjs', import.meta.url));
@@ -40,7 +40,12 @@ test('statusOf maps thread states to four card states', () => {
   assert.equal(statusOf({ status: 'completed' }), 'done');
   for (const s of ['failed', 'interrupted', 'cancelled', 'rolled_back']) assert.equal(statusOf({ status: s }), 'failed');
   assert.equal(statusOf({ status: 'idle', settled: true }), 'done');
-  assert.equal(statusOf({ status: 'idle', settled: false }), 'waiting');
+  assert.equal(statusOf({ status: 'idle', settled: false }), 'done'); // idle, nothing pending
+  assert.equal(statusOf({ status: 'idle', pendingBackgroundTasks: [{ taskId: 't1' }] }), 'waiting');
+  assert.equal(statusOf({ status: 'idle', pendingBackgroundTasks: 2 }), 'waiting');
+  assert.equal(statusOf({ status: 'idle', blockedOnThreadWait: true }), 'waiting');
+  assert.equal(statusOf({ status: 'idle', waitingForInput: true }), 'waiting');
+  assert.equal(statusOf({ status: 'mystery' }), 'waiting');
   assert.equal(statusOf({ status: 'completed', pendingBackgroundTasks: [{ taskId: 't1' }] }), 'waiting');
   assert.equal(statusOf({ status: 'completed', blockedOnThreadWait: true }), 'waiting');
 });
@@ -382,9 +387,9 @@ test('renderState: team from threads plus facts; two end ticks in a row make it 
   changed(s, [th('a', 'r', 'Lead', 'completed', 30, { updatedAt: at(1) })]);
   mergePatch(s, { objectives: [{ id: 'o', status: 'done' }] });
   r = renderState(s, { now: NOW });
-  assert.deepEqual([r.end, r.done, s.endTicks], [true, false, 1]);
+  assert.deepEqual([r.end, r.done, s.endTicks, r.cadenceMs, r.cadenceChanged], [true, false, 1, CADENCE_CONFIRM, true]); // re-check soon
   r = renderState(s, { now: NOW });
-  assert.deepEqual([r.end, r.done, r.cadenceMs], [true, true, 0]);
+  assert.deepEqual([r.end, r.done, r.cadenceMs, r.cadenceChanged], [true, true, 0, true]);
   assert.match(r.html, /✓ Done/);
   mergePatch(s, { needsYou: [{ title: 'Merge #9' }] });
   r = renderState(s, { now: NOW });
@@ -488,8 +493,9 @@ test('stages: local, feature, staging and main from a temp repo', async t => {
   assert.deepEqual([by.pushed.stage, by.pushed.pushed, by.pushed.commits], ['feature', true, 1]);
   assert.deepEqual([by.unpushed.stage, by.unpushed.ahead], ['local', 1]);
   assert.deepEqual([by.dirty.stage, by.dirty.dirty], ['local', true]);
-  assert.deepEqual([by.ghost.exists, by.ghost.stage], [false, null]);
-  assert.equal(r.where.length, 5);
+  assert.deepEqual([by.ghost.exists, by.ghost.stage, by.ghost.gone], [false, null, true]);
+  assert.equal(r.where.filter(w => w.stage).length, 5);
+  assert.deepEqual(r.where.find(w => w.branch === 'ghost'), { id: 'work:ghost', branch: 'ghost', _remove: true });
   assert.ok(r.where.every(w => !w.href)); // no GitHub remote, no links
   assert.throws(() => stages(join(work, '..'), ['x'], { gh: false }), /not a git repo/);
 });
@@ -522,6 +528,30 @@ test('stages: squash merges count as Main, a new empty branch is Local, a delete
   const out = json(spawnSync(process.execPath, [script, 'stages', '--repo', work, '--branches', 'pr-gone'], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } }));
   assert.equal(out.branches[0].stage, 'main');
   assert.ok(out.branches[0].ahead > 0);
+});
+
+test('stages: never-pushed branches merged locally (fast-forward or --no-ff) are Main; a deleted branch is removed', async t => {
+  const { work, commit } = await repoPair(t);
+  git(work, 'checkout', '-q', '-b', 'ff'); await commit('f.txt', 'ff');
+  git(work, 'checkout', '-q', 'main'); git(work, 'merge', '-q', '--ff-only', 'ff');
+  git(work, 'checkout', '-q', '-b', 'noff'); await commit('n.txt', 'noff');
+  git(work, 'checkout', '-q', 'main'); git(work, 'merge', '-q', '--no-ff', '-m', 'merge noff', 'noff');
+  git(work, 'checkout', '-q', '-b', 'del'); await commit('d.txt', 'del');
+  git(work, 'checkout', '-q', 'main'); git(work, 'merge', '-q', '--no-ff', '-m', 'merge del', 'del');
+  git(work, 'branch', 'fresh'); // created after the merges, no commit of its own
+  const s = emptyState();
+  mergePatch(s, { where: stages(work, ['ff', 'noff', 'del', 'fresh'], { gh: false }).where });
+  assert.deepEqual(s.model.where.map(w => [w.branch, w.stage]), [['ff', 'main'], ['noff', 'main'], ['del', 'main'], ['fresh', 'local']]);
+  git(work, 'branch', '-q', '-d', 'del');
+  const r = stages(work, ['del', 'fresh'], { gh: false });
+  assert.deepEqual(r.branches.map(b => [b.branch, b.stage, !!b.gone]), [['del', null, true], ['fresh', 'local', false]]);
+  // the deleted branch's row leaves the board, so `changed` stops listing it
+  mergePatch(s, { where: [{ id: 'work:del', branch: 'del', stage: 'local' }] });
+  mergePatch(s, { where: r.where });
+  assert.deepEqual(s.model.where.map(w => w.branch), ['ff', 'noff', 'fresh']);
+  assert.deepEqual(changed(s, []).branches, ['fresh']);
+  mergePatch(s, { where: [{ id: 'work:fresh', settled: true }] }); // local-only work meant to stay
+  assert.deepEqual(changed(s, []).branches, []);
 });
 
 test('stages: reads PR state from gh and tolerates a missing gh', async t => {
