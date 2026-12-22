@@ -168,7 +168,8 @@ commands, the data shape and the no-T3 fallback.
 - **Redraw** with `html_render` at most once per turn, near its end, when a
   change is visible to the user. Draw when a task moves section, a new “For
   you” item appears, or a PR opens or merges. Internal events such as a lead
-  restarting only need a task-file update. No schedule and no polling.
+  restarting only need a task-file update. No schedule and no polling. After
+  compaction or a restart, read the task file first.
 - Do what you notice was missed; do not show it as missed. Work the user did
   not ask for goes under Extra with a reason.
 - Watch each open PR with `watch_pull_request` until it is merged or closed.
