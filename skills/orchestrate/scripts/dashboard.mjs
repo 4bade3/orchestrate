@@ -18,7 +18,7 @@
 //   {title, now?, since?, rootThreadId?, final?,
 //    objectives:[{id, title, short?, status: done|running|waiting|dropped|blocked|todo, stage?, note?, links:[LINK]}],
 //    drift:{added:[{id?, title, href?}], dropped:[{id?, title, href?}]},
-//    where:[{id, label, stage: local|feature|staging|main, branch?, href?, detail?, settled?, closed?}],
+//    where:[{id, label, stage: local|feature|staging|main, branch?, href?, detail?, settled?, closed?, unpushed?}],
 //    needsYou:[{id?, kind: approve|merge|decision|login|review|other, icon?, title, href?, branch?}],
 //    team:[{threadId, title, level, status: running|waiting|done|failed, stage?, round?, score?, createdAt?,
 //           updatedAt?, elapsedMs?, model?, rounds?:[score], commits?, tests?, openFindings?, doing?,
@@ -31,7 +31,8 @@
 //   LINK = {kind: thread|branch|pr|ci|url, label, href?, state?}
 // hrefs are kept only when they start with http(s):// or t3-thread://; a markdown link [Title](url) (the
 // t3_thread_list `link` form) is reduced to its url first. A thread with waitingForInput adds a Needs-you row
-// `input:<threadId>` and counts as user-pending. All text is escaped.
+// `input:<threadId>` and counts as user-pending; a Main row with unpushed:true (merged into the local main
+// only) adds one Needs-you row `push-main`. All text is escaped.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -169,7 +170,8 @@ function teamFromThreads(model, now) {
   let lead = null;
   const mk = (r, level) => {
     const f = facts.get(r.t.threadId) ?? {};
-    const { children: _c, ...rest } = f;
+    // thread status is the truth here: a watcher fact like `idle` must not override statusOf
+    const { children: _c, status: _s, ...rest } = f;
     return {
       threadId: r.t.threadId, title: String(r.t.title ?? '').replace(SCORE_RE, '').trim(), level,
       status: r.status, round: r.round, score: r.score, createdAt: r.t.createdAt, updatedAt: r.t.updatedAt,
@@ -204,7 +206,7 @@ export function normalize(input, now = Date.now()) {
   const fromThreads = m.threads && m.rootThreadId ? teamFromThreads(m, m.now) : null;
   const fix = r => ({ ...r, status: normTeam(r.status), stage: normStage(r.stage), links: arr(r.links), children: arr(r.children).map(fix) });
   m.team = (fromThreads ?? arr(m.team)).map(fix);
-  m.needsYou = withInputNeeds(m);
+  m.needsYou = withPushNeed(m, withInputNeeds(m));
   if (!m.title && m._root?.title) m.title = m._root.title;
   return m;
 }
@@ -220,6 +222,16 @@ function withInputNeeds(m) {
   const out = m.needsYou.filter(n => !(String(n.id ?? '').startsWith('input:') && known.has(n.id) && !waiting.has(n.id)));
   for (const [id, r] of waiting) if (!out.some(n => n.id === id))
     out.push({ id, kind: 'decision', title: `Reply to ${String(r.title ?? 'thread').replace(SCORE_RE, '').trim()}`, href: r.href, auto: true });
+  return out;
+}
+
+// A Main row merged only into the local main (`unpushed`, from `stages`) adds the Needs-you row
+// `push-main` once; it drops out again when no row is unpushed any more.
+function withPushNeed(m, needs) {
+  const rows = m.where.filter(w => w.stage === 'main' && w.unpushed && !w.closed);
+  const out = needs.filter(n => n.id !== 'push-main' || rows.length);
+  if (rows.length && !out.some(n => n.id === 'push-main'))
+    out.push({ id: 'push-main', kind: 'merge', icon: '⇧', title: 'Push main', branch: rows.map(w => w.branch ?? w.label).join(', '), auto: true });
   return out;
 }
 
@@ -778,7 +790,20 @@ export function stages(repo, branches, { gh = true, main, staging } = {}) {
   const stagingName = staging ?? ['staging', 'develop', 'dev'].find(b => remote && has(`refs/remotes/${remote}/${b}`)) ?? null;
   const stagingRef = stagingName ? R(stagingName) : null;
   const current = git('rev-parse', '--abbrev-ref', 'HEAD');
-  const dirtyTree = !!git('status', '--porcelain');
+  // each branch's own worktree (T3 worktree threads live there), so dirty work anywhere stays Local
+  const trees = new Map();
+  for (const blk of (git('worktree', 'list', '--porcelain') ?? '').split(/\n\n+/)) {
+    const wt = /^worktree (.+)$/m.exec(blk)?.[1], br = /^branch refs\/heads\/(.+)$/m.exec(blk)?.[1];
+    if (wt && br) trees.set(br, wt);
+  }
+  const dirtyIn = b => {
+    const wt = trees.get(b) ?? (b === current ? repo : null);
+    return !!wt && !!run('git', ['-C', wt, 'status', '--porcelain']);
+  };
+  // local main ahead of its remote: rows that reach Main only through it still need a push
+  const localMain = has(`refs/heads/${mainName}`) ? `refs/heads/${mainName}` : null;
+  const mainAhead = !!(localMain && mainRef && mainRef !== mainName && count(`${mainRef}..${localMain}`) > 0);
+  const OWN = /^(commit( \([^)]*\))?|cherry-pick|revert|am):|^(merge|pull)\b[^:]*: Merge made by/;
   const name = web ? web.split('/').pop() : basename(resolve(repo));
   const out = { repo: web ?? name, main: mainName, staging: stagingName, branches: [], where: [], prs: [] };
   for (const b of branches) {
@@ -789,27 +814,39 @@ export function stages(repo, branches, { gh = true, main, staging } = {}) {
       const raw = run('gh', ['pr', 'list', '--head', b, '--state', 'all', '--limit', '1', '--json', 'number,url,state,baseRefName,headRefName,reviewDecision,mergeStateStatus,statusCheckRollup']);
       try { pr = prFromGh(JSON.parse(raw ?? '[]')[0]); } catch { pr = null; }
     }
-    const info = { branch: b, exists: !!ref, dirty: b === current && dirtyTree, pushed: !!remoteRef, ahead: 0, commits: 0, stage: null, pr };
+    const info = { branch: b, exists: !!ref, dirty: local && dirtyIn(b), pushed: !!remoteRef, ahead: 0, commits: 0, stage: null, pr };
     if (ref) {
       info.ahead = local ? (remoteRef ? count(`${remoteRef}..${b}`) : mainRef ? count(`${mainRef}..${b}`) : 1) : 0;
       info.commits = mainRef ? count(`${mainRef}..${ref}`) : 0;
       const prStage = pr?.state === 'merged' ? (pr.base && pr.base === stagingName ? 'staging' : 'main') : null;
-      // A local, never-pushed branch with no commits ahead of main is new work (Local) only if it
-      // never had a commit of its own: its reflog holds nothing but "branch: Created from". Any
-      // commit, merge or reset there means its work is already in main (fast-forward or --no-ff
-      // merge). Without a reflog (core.logAllRefUpdates off) it stays Local, the safe side.
+      // A local, never-pushed branch with nothing ahead of main reaches Main only through its own
+      // commits: reflog entries that recorded a commit made on it (commit, amend, cherry-pick, a real
+      // merge), each of which must now be in main (by ancestry or patch content). A branch that only
+      // synced (fast-forward merge/pull, rebase), had its commits reset away, or has no reflog
+      // (core.logAllRefUpdates off) stays Local, the safe side. An upstream counts as "pushed" only
+      // when it is the same-name remote branch, not main (`git worktree add -b X <path> origin/main`).
       const own = mainRefs.length ? Math.min(...mainRefs.map(m => count(`${m}..${ref}`))) : 0;
-      const log = local && !remoteRef && !pr && own === 0 && git('config', '--get', `branch.${b}.merge`) == null
-        ? (git('reflog', 'show', '--format=%gs', `refs/heads/${b}`) ?? '').split('\n').filter(Boolean) : null;
-      const fresh = !!log && log.every(l => l.startsWith('branch: Created from'));
+      const wasPushed = git('config', '--get', `branch.${b}.merge`) === `refs/heads/${b}`;
+      let hold = false;
+      if (local && !remoteRef && !pr && own === 0 && !wasPushed) {
+        // newest first; a commit replaced by the `commit (amend)` right after it no longer counts
+        const log = (git('reflog', 'show', '--format=%H %gs', `refs/heads/${b}`) ?? '').split('\n')
+          .map(l => /^([0-9a-f]{40}) (.*)$/.exec(l)).filter(Boolean);
+        const shas = log.filter((x, i) => OWN.test(x[2]) && !(i > 0 && log[i - 1][2].startsWith('commit (amend)'))).map(x => x[1]);
+        const landed = c => mainRefs.some(m => git('merge-base', '--is-ancestor', c, m) != null || contentIn(c, m));
+        hold = !shas.length || !shas.every(landed);
+      }
       const unpushed = remoteRef ? info.ahead > 0 : local && info.commits > 0;
       const inMain = mainRefs.some(m => git('merge-base', '--is-ancestor', ref, m) != null || (count(`${m}..${ref}`) > 0 && contentIn(ref, m)));
       const inStaging = stagingRef && (git('merge-base', '--is-ancestor', ref, stagingRef) != null || contentIn(ref, stagingRef));
-      info.stage = info.dirty || fresh ? 'local'
+      info.stage = info.dirty || hold ? 'local'
         // merged PR whose remote branch is gone (or matches): main/staging even if a squash left it "ahead"
         : prStage && (!remoteRef || info.ahead === 0) ? prStage
           : remoteRef && info.ahead > 0 ? 'local'
             : inMain ? 'main' : inStaging ? 'staging' : unpushed ? 'local' : 'feature';
+      // in the local main only (not yet in its remote): still Main, flagged so render asks for a push
+      if (info.stage === 'main' && mainAhead && !prStage)
+        info.unpushed = git('merge-base', '--is-ancestor', ref, mainRef) == null && !contentIn(ref, mainRef);
     } else if (pr?.state === 'merged') info.stage = pr.base && pr.base === stagingName ? 'staging' : 'main';
     // deleted locally and on the remote with no merged PR: merged-then-deleted or abandoned work.
     // Its old tip is unknown, so the board drops its row (merged work is already on main).
@@ -818,6 +855,7 @@ export function stages(repo, branches, { gh = true, main, staging } = {}) {
     if (info.gone) out.where.push({ id: `${name}:${b}`, branch: b, _remove: true });
     if (info.stage) out.where.push({
       id: `${name}:${b}`, label: b, branch: b, stage: info.stage, ...(pr?.state === 'closed' ? { closed: true } : {}),
+      ...(info.stage === 'main' ? { unpushed: !!info.unpushed } : {}),
       ...(web ? { href: info.stage === 'main' && !pr ? web : pr?.url ?? `${web}/tree/${b}` } : {}),
     });
     if (pr) out.prs.push({ ...pr, branch: b });
