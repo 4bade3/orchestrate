@@ -9,7 +9,9 @@ Give an agent team clear ownership, fresh reviews, and a shared definition of do
 [![CI](https://img.shields.io/github/actions/workflow/status/4bade3/orchestrate/ci.yml?branch=main&label=CI)](https://github.com/4bade3/orchestrate/actions/workflows/ci.yml)
 [![GitHub stars](https://img.shields.io/github/stars/4bade3/orchestrate)](https://github.com/4bade3/orchestrate/stargazers)
 
-CI and stars badges render once the repository is public and GitHub has workflow data.
+**Beta (0.1.0).** The core workflow is tested with Claude Code on its own. A fresh
+install in T3 Code with both Claude and Codex has not been tested by another user yet.
+Please [report problems](https://github.com/4bade3/orchestrate/issues/new/choose).
 
 ## What you get
 
