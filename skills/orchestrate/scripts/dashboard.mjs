@@ -3,11 +3,11 @@
 //
 // Commands (all print one JSON line on stdout):
 //   dashboard.mjs changed --state S --threads list.json [--root R] [--since T] [--title X]
-//       -> {changed:[threadId], fresh:[threadId], root:boolean}  threads whose updatedAt moved (or are new)
+//       -> {changed:[threadId], fresh:[threadId], root:boolean, branches:[name]}  threads whose updatedAt moved (or are new)
 //   dashboard.mjs merge   --state S --patch patch.json      -> {ok:true, counts}
 //   dashboard.mjs render  --state S --out F [--standalone] [--no-refresh] [--open]
 //   dashboard.mjs render  model.json --out F [...]           (no state: render a hand-written model)
-//       -> {out, height, done, end, why, cadenceMs, rows}
+//       -> {out, height, done, end, why, cadenceMs, rows}; with --state also cadenceChanged, watch:[PR url], unwatch:[PR url]
 //   dashboard.mjs stages  --repo DIR --branches a,b [--main M] [--staging S] [--no-gh]
 //       -> {repo, main, staging, branches:[...], where:[...], prs:[...]}  (read-only git/gh)
 //   dashboard.mjs snap.json --out F [--state S] [--standalone]   (v1 snapshot; still works)
@@ -539,7 +539,7 @@ const KEYS = { objectives: o => o.id ?? o.title, team: t => t.threadId, prs: p =
 const META = ['threadId', 'parentThreadId', 'title', 'status', 'model', 'createdAt', 'updatedAt', 'link', 'pullRequests', 'linkedPullRequest', 'pullRequestCount', 'openPullRequestCount', 'settled', 'pendingBackgroundTasks', 'blockedOnThreadWait'];
 
 export function emptyState() {
-  return { v: 2, rootThreadId: null, title: null, since: null, seen: {}, threads: {}, model: { objectives: [], drift: { added: [], dropped: [] }, where: [], needsYou: [], team: [], recent: [], prs: [] }, endTicks: 0, cadenceMs: null };
+  return { v: 2, rootThreadId: null, title: null, since: null, seen: {}, threads: {}, model: { objectives: [], drift: { added: [], dropped: [] }, where: [], needsYou: [], team: [], recent: [], prs: [] }, endTicks: 0, cadenceMs: null, watched: [] };
 }
 
 export function loadState(file) {
@@ -629,6 +629,8 @@ export function changed(state, list, { root, since, title } = {}) {
   state.threads = Object.fromEntries([...all].filter(([id]) => keep.has(id)));
   for (const id of Object.keys(state.seen)) if (!keep.has(id)) delete state.seen[id];
   addRecent(state, events);
+  // branches still on their way to main, so each tick re-checks them with `stages`
+  out.branches = [...new Set(arr(state.model.where).filter(w => w.branch && normStage(w.stage) !== 'main' && !w.settled && !w.closed).map(w => w.branch))];
   return out;
 }
 const pick = t => Object.fromEntries(META.filter(k => t[k] !== undefined).map(k => [k, t[k]]));
@@ -647,7 +649,15 @@ export function renderState(state, opts = {}) {
   const r = renderModel(m, { ...opts, final });
   const prev = state.cadenceMs;
   state.cadenceMs = final ? 0 : ev.cadenceMs;
-  return { ...r, done: final, end: ev.end, why: ev.why, cadenceMs: state.cadenceMs, cadenceChanged: prev !== state.cadenceMs };
+  // PR watches: watch each open PR once; unwatch merged or closed ones, and all of them at the end
+  const watched = new Set(arr(state.watched));
+  const prs = arr(state.model.prs).filter(p => safeHref(p.url));
+  const watch = final ? [] : prs.filter(p => (p.state ?? 'open') === 'open' && !watched.has(p.url)).map(p => p.url);
+  const unwatch = final ? [...watched] : prs.filter(p => p.state === 'merged' || p.state === 'closed').map(p => p.url).filter(u => watched.has(u));
+  for (const u of watch) watched.add(u);
+  for (const u of unwatch) watched.delete(u);
+  state.watched = [...watched];
+  return { ...r, done: final, end: ev.end, why: ev.why, cadenceMs: state.cadenceMs, cadenceChanged: prev !== state.cadenceMs, watch, unwatch };
 }
 
 // ---------- stages (read-only git/gh) ----------

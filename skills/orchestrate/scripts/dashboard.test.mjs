@@ -275,13 +275,14 @@ test('changed: reports new and moved threads in scope only, and logs starts and 
   const list = [th('r', null, 'root', 'running', 90), th('a', 'r', 'Lead', 'running', 20, { link: 't3-thread://thread/a', extra: 'dropped' }),
     th('old', 'r', 'old', 'completed', 80), th('x', null, 'other', 'running', 5), th('d', 'r', '📊 dash', 'running', 10)];
   const r1 = changed(s, { threads: list }, { root: 'r', since: at(30), title: 'T' });
-  assert.deepEqual(r1, { changed: ['r', 'a'], fresh: ['a'], root: true });
+  assert.deepEqual(r1, { changed: ['r', 'a'], fresh: ['a'], root: true, branches: [] });
   assert.deepEqual(Object.keys(s.threads).sort(), ['a', 'r']);
   assert.equal(s.threads.a.extra, undefined); // only list metadata is kept
   assert.equal(s.model.recent.at(-1).title, '▶ Lead');
-  assert.deepEqual(changed(s, list), { changed: [], fresh: [], root: false });
+  assert.deepEqual(changed(s, list), { changed: [], fresh: [], root: false, branches: [] });
+  mergePatch(s, { where: [{ id: 'f', branch: 'feat/f', stage: 'feature' }, { id: 'm', branch: 'feat/m', stage: 'main' }, { id: 's', branch: 'loc', stage: 'local', settled: true }] });
   const moved = list.map(t => (t.threadId === 'a' ? { ...t, status: 'completed', title: 'Lead', updatedAt: at(1) } : t));
-  assert.deepEqual(changed(s, moved), { changed: ['a'], fresh: [], root: false });
+  assert.deepEqual(changed(s, moved), { changed: ['a'], fresh: [], root: false, branches: ['feat/f'] });
   assert.equal(s.model.recent.at(-1).title, '✓ Lead');
   assert.equal(s.model.recent.at(-1).href, 't3-thread://thread/a');
   // a child of a known thread arriving alone is still in scope
@@ -327,6 +328,21 @@ test('renderState: team from threads plus facts; two end ticks in a row make it 
   mergePatch(s, { needsYou: [{ title: 'Merge #9' }] });
   r = renderState(s, { now: NOW });
   assert.deepEqual([r.end, r.done, s.endTicks, r.cadenceMs], [false, false, 0, CADENCE_IDLE]);
+});
+
+test('renderState: watch open PRs once, unwatch merged ones and all at the end', () => {
+  const s = emptyState();
+  mergePatch(s, { title: 'T', objectives: [{ id: 'o', title: 'O', status: 'running' }],
+    prs: [{ url: 'https://github.com/example-org/app/pull/1', state: 'open', ci: 'running' }, { url: 'https://github.com/example-org/app/pull/2', state: 'open' }, { url: 'javascript:x', state: 'open' }] });
+  let r = renderState(s, { now: NOW });
+  assert.deepEqual(r.watch, ['https://github.com/example-org/app/pull/1', 'https://github.com/example-org/app/pull/2']);
+  assert.deepEqual(renderState(s, { now: NOW }).watch, []);
+  mergePatch(s, { prs: [{ url: 'https://github.com/example-org/app/pull/1', state: 'merged', ci: 'pass' }] });
+  r = renderState(s, { now: NOW });
+  assert.deepEqual([r.watch, r.unwatch], [[], ['https://github.com/example-org/app/pull/1']]);
+  mergePatch(s, { final: true });
+  r = renderState(s, { now: NOW });
+  assert.deepEqual([r.done, r.unwatch, s.watched], [true, ['https://github.com/example-org/app/pull/2'], []]);
 });
 
 // ---------- stages ----------
@@ -405,7 +421,7 @@ test('cli: changed, merge, render with state', async t => {
   const d = await tmp(t);
   const S = join(d, 'state.json'), L = join(d, 'list.json'), P = join(d, 'patch.json'), O = join(d, 'out', 'card.html');
   await writeFile(L, JSON.stringify({ threads: [th('r', null, 'root', 'running', 40), th('a', 'r', 'Lead', 'running', 30)] }));
-  assert.deepEqual(json(cli(['changed', '--state', S, '--threads', L, '--root', 'r', '--since', at(45), '--title', 'Task'])), { changed: ['r', 'a'], fresh: ['a'], root: true });
+  assert.deepEqual(json(cli(['changed', '--state', S, '--threads', L, '--root', 'r', '--since', at(45), '--title', 'Task'])), { changed: ['r', 'a'], fresh: ['a'], root: true, branches: [] });
   await writeFile(P, JSON.stringify({ objectives: [{ id: 'o', title: 'Do it', status: 'running' }] }));
   assert.equal(json(cli(['merge', '--state', S, '--patch', P])).objectives, 1);
   const r = json(cli(['render', '--state', S, '--out', O]));
