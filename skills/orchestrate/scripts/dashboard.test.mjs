@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { statusOf, parseTitle, shortModel, buildTree, summarize, fmt, fold, render, ROW_H } from './dashboard.mjs';
+import {
+  statusOf, parseTitle, shortModel, buildTree, fmt, fmtShort, render, renderModel, normalize, evaluate, stats, safeHref,
+  emptyState, loadState, changed, mergePatch, renderState, stages, prFromGh, fromSnapshot, CADENCE_ACTIVE, CADENCE_IDLE,
+} from './dashboard.mjs';
 
 const script = fileURLToPath(new URL('./dashboard.mjs', import.meta.url));
 const NOW = Date.parse('2026-12-21T10:00:00Z');
@@ -13,6 +16,22 @@ const at = m => new Date(NOW - m * 60000).toISOString();
 const th = (threadId, parentThreadId, title, status, age, extra = {}) =>
   ({ threadId, parentThreadId, title, status, model: 'claude-opus-5-5', createdAt: at(age), updatedAt: at(age - 5), pullRequests: [], settled: false, ...extra });
 const snap = (threads, extra = {}) => ({ rootThreadId: 'r', now: NOW, threads, ...extra });
+const tmp = async t => { const d = await mkdtemp(join(tmpdir(), 'dash-')); t.after(() => rm(d, { recursive: true, force: true })); return d; };
+const cli = (args, input) => spawnSync(process.execPath, [script, ...args], { input, encoding: 'utf8' });
+const json = r => { assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout); };
+
+// A model where everything is finished; tests break one thing at a time.
+const green = () => ({
+  title: 'Ship it', now: NOW, since: at(60),
+  objectives: [{ id: 'a', title: 'Alpha', status: 'done', stage: 'main' }, { id: 'b', title: 'Beta', status: 'dropped' }],
+  where: [{ id: 'w', label: 'feat/a', stage: 'main' }],
+  prs: [{ number: 1, url: 'https://github.com/example-org/app/pull/1', state: 'merged', ci: 'pass' }],
+  team: [{ threadId: 'l1', title: 'Lead', status: 'done', createdAt: at(50), updatedAt: at(10), children: [{ threadId: 'c', title: 'Critic round 1', status: 'done', score: 9 }] }],
+  needsYou: [], recent: [],
+});
+const ev = m => evaluate(normalize(m, NOW));
+
+// ---------- v1 helpers ----------
 
 test('statusOf maps thread states to four card states', () => {
   for (const s of ['running', 'starting', 'preparing', 'queued']) assert.equal(statusOf({ status: s }), 'running');
@@ -21,150 +40,226 @@ test('statusOf maps thread states to four card states', () => {
   for (const s of ['failed', 'interrupted', 'cancelled', 'rolled_back']) assert.equal(statusOf({ status: s }), 'failed');
   assert.equal(statusOf({ status: 'idle', settled: true }), 'done');
   assert.equal(statusOf({ status: 'idle', settled: false }), 'waiting');
+  assert.equal(statusOf({ status: 'completed', pendingBackgroundTasks: [{ taskId: 't1' }] }), 'waiting');
+  assert.equal(statusOf({ status: 'completed', blockedOnThreadWait: true }), 'waiting');
 });
 
-test('parseTitle reads round and score', () => {
+test('parseTitle, shortModel, fmt, fmtShort', () => {
   assert.deepEqual(parseTitle('Critic round 6'), { round: 6, score: null });
   assert.deepEqual(parseTitle('Critic round 2 · 9/10'), { round: 2, score: 9 });
   assert.deepEqual(parseTitle('Review · 8.5 / 10'), { round: null, score: 8.5 });
-  assert.deepEqual(parseTitle('Builder'), { round: null, score: null });
   assert.deepEqual(parseTitle('Add R2 storage, fix 10/10 spacing'), { round: null, score: null });
-});
-
-test('shortModel and fmt', () => {
   assert.equal(shortModel('claude-opus-5-5'), 'opus-5-5');
   assert.equal(shortModel('gpt-6.2-sol'), '6.2-sol');
   assert.equal(fmt(5000), '5s');
   assert.equal(fmt(125000), '2m 05s');
   assert.equal(fmt(3 * 3600e3 + 7 * 60e3), '3h 07m');
+  assert.equal(fmt(52 * 3600e3), '2d 4h');
   assert.equal(fmt(-5), '0s');
+  assert.equal(fmtShort(45000), '45s');
+  assert.equal(fmtShort(38 * 60e3 + 5000), '38m');
+  assert.equal(fmtShort(71 * 60e3), '1h 11m');
 });
 
-test('buildTree keeps only the root and its descendants, ordered by start', () => {
+test('buildTree keeps only the root and its descendants, ordered by start, and survives cycles', () => {
   const rows = buildTree([
-    th('r', null, 'root', 'running', 30),
-    th('b', 'r', 'second', 'running', 10),
-    th('a', 'r', 'first', 'running', 20),
-    th('a1', 'a', 'leaf', 'completed', 15),
-    th('x', null, 'unrelated', 'running', 5),
-    th('y', 'x', 'unrelated child', 'running', 5),
+    th('r', null, 'root', 'running', 30), th('b', 'r', 'second', 'running', 10), th('a', 'r', 'first', 'running', 20),
+    th('a1', 'a', 'leaf', 'completed', 15), th('x', null, 'unrelated', 'running', 5), th('y', 'x', 'child', 'running', 5),
   ], 'r');
   assert.deepEqual(rows.map(r => [r.t.threadId, r.depth]), [['r', 0], ['a', 1], ['a1', 2], ['b', 1]]);
   assert.throws(() => buildTree([th('x', null, 'x', 'running', 1)], 'r'), /not in snapshot/);
+  assert.equal(buildTree([th('r', null, 'root', 'running', 3), th('a', 'r', 'a', 'running', 2), th('r2', 'a', 'loop', 'running', 1, { threadId: 'a' })], 'r').length, 2);
 });
 
-test('buildTree survives parent cycles', () => {
-  const rows = buildTree([th('r', null, 'root', 'running', 3), th('a', 'r', 'a', 'running', 2), th('r2', 'a', 'loop', 'running', 1, { threadId: 'a' })], 'r');
-  assert.equal(rows.length, 2);
+test('safeHref keeps http(s) and t3-thread links only', () => {
+  assert.equal(safeHref('https://github.com/example-org/app/pull/1'), 'https://github.com/example-org/app/pull/1');
+  assert.equal(safeHref('t3-thread://thread/abc'), 't3-thread://thread/abc');
+  for (const bad of ['javascript:alert(1)', 'JAVASCRIPT:x', 'data:text/html,x', '//evil', '#x', 'https://a b', 'https://x"onmouseover=1', null, undefined, ''])
+    assert.equal(safeHref(bad), null, String(bad));
 });
 
-test('summarize counts states and dedupes PRs', () => {
-  const pr = { number: 7, state: 'open', url: 'u/7' };
-  const rows = buildTree([
-    th('r', null, 'root', 'running', 30, { pullRequests: [pr] }),
-    th('a', 'r', 'a', 'completed', 20, { pullRequests: [pr, { number: 8, state: 'MERGED', url: 'u/8' }] }),
-    th('b', 'r', 'b', 'failed', 10),
-    th('c', 'r', 'c', 'waiting', 5),
-  ], 'r');
-  const s = summarize(rows, NOW);
-  assert.deepEqual([s.running, s.waiting, s.done, s.failed, s.prOpen, s.prMerged, s.finished], [1, 1, 1, 1, 1, 1, false]);
-  assert.equal(s.end, NOW);
-});
+// ---------- model render ----------
 
-test('render: running card has live timers, fixed row height and theme variables', () => {
-  const r = render(snap([th('r', null, 'Root <task>', 'running', 30), th('a', 'r', 'Critic round 2 · 9/10', 'running', 5)]));
+test('render: model shows every section collapsed, in mockup order', async () => {
+  const m = JSON.parse(await readFile(new URL('../../../docs/dashboard-sample.json', import.meta.url), 'utf8'));
+  const r = render(m);
+  const order = ['class="hero"', 'class="pipe"', 'id="where"', 'class="strip"', 'class="lbls"', 'id="you"', 'id="asked"', 'id="team"', 'id="recent"'].map(s => r.html.indexOf(s));
+  for (const i of order) assert.ok(i > 0);
+  assert.deepEqual([...order].sort((a, b) => a - b), order);
+  assert.doesNotMatch(r.html, /<details[^>]* open/);
+  assert.match(renderModel(m, { open: true }).html, /<details open id="team"/);
   assert.equal(r.done, false);
-  assert.equal(r.rows, 2);
-  assert.equal(r.height, 40 + 2 * ROW_H + 16);
-  assert.doesNotMatch(r.html, /data-live|<script>/); // T3 cards are static: older cards must not keep counting
-  const solo = render(snap([th('r', null, 'root', 'running', 30)]), { standalone: true });
-  assert.match(solo.html, /data-live/);
-  assert.match(solo.html, /<script>/);
-  assert.match(r.html, /var\(--info\)/);
-  assert.match(r.html, /9\/10/);
-  assert.match(r.html, /Root &lt;task&gt;/);
-  assert.doesNotMatch(r.html, /Root <task>/);
-  assert.doesNotMatch(r.html, /100vh|height:100%|<meta http-equiv/);
-  assert.doesNotMatch(r.html, /body\{[^}]*background/);
+  assert.ok(r.height >= 300 && r.height <= 360, String(r.height));
+  assert.match(r.html, /<script>/); // click handlers
+  assert.doesNotMatch(r.html, /data-live|http-equiv/); // T3 cards stay static
 });
 
-test('render: final card has no timers, no refresh and says Done', () => {
-  const r = render(snap([th('r', null, 'root', 'completed', 30), th('a', 'r', 'a', 'completed', 20)]), { standalone: true });
-  assert.equal(r.done, true);
-  assert.doesNotMatch(r.html, /data-live|<script>|http-equiv/);
-  assert.match(r.html, /Done/);
+test('render: ring, counts, PR chip and flag are computed from the model', () => {
+  const m = green();
+  m.objectives.push({ id: 'c', title: 'Gamma', status: 'running' }, { id: 'd', title: 'Delta', status: 'blocked' });
+  m.team.push({ threadId: 'l2', title: 'Lead 2', status: 'running', round: 2, createdAt: at(20) });
+  m.prs.push({ number: 2, url: 'https://github.com/example-org/app/pull/2', state: 'open', ci: 'running' });
+  m.needsYou = [{ kind: 'approve', title: 'Approve merge', href: 'https://github.com/example-org/app/pull/2' }];
+  const { html } = render(m);
+  assert.match(html, /<span>1\/3<\/span>/); // dropped objective is not counted
+  assert.match(html, /conic-gradient\(var\(--ok\) 33%/);
+  assert.match(html, /data-f="run"><span class="d run"><\/span><b>1<\/b> running/);
+  assert.match(html, /data-f="ok"><span class="d ok"><\/span><b>2<\/b> done/);
+  assert.match(html, /href="https:\/\/github.com\/example-org\/app\/pull\/2"[^>]*>1 PR ◐ ↗/);
+  assert.match(html, /1 merged/);
+  assert.match(html, /data-open="you"[^>]*>⚑ 1/);
+  assert.match(html, /data-open="recent"/);
+  assert.match(html, /data-open="asked"/);
+  assert.match(html, /⏱ <b>1h 00m<\/b>/);
+  assert.match(html, /<span class="chip">r2<\/span>/);
+  const s = stats(normalize(m, NOW));
+  assert.deepEqual([s.ring.done, s.ring.total, s.openCount, s.mergedCount], [1, 3, 1, 1]);
 });
 
-test('render: failed child shows failed count, not Done', () => {
-  const r = render(snap([th('r', null, 'root', 'completed', 30), th('a', 'r', 'a', 'failed', 20)]));
-  assert.equal(r.done, true);
-  assert.doesNotMatch(r.html, /<b>Done<\/b>/);
-  assert.match(r.html, /class="c failed"/);
+test('render: pipeline counts per stage, stops open their rows, rows use stage dots', () => {
+  const m = green();
+  m.where = [{ label: 'loc', stage: 'local' }, { label: 'f1', stage: 'feature', href: 'https://github.com/example-org/app/tree/f1', branch: 'f1' }, { label: 'f2', stage: 'feat' }, { label: 'm', stage: 'main' }, { label: 'junk', stage: 'nowhere' }];
+  const { html } = render(m);
+  assert.match(html, /data-open="w-1"[^>]*><i class="dot feat"><\/i><span class="nm">Feature<\/span><span class="ct">2<\/span>/);
+  assert.match(html, /disabled title="Staging"><i class="dot stg"><\/i><span class="nm">Staging<\/span><span class="ct">–/);
+  assert.match(html, /<a class="row" href="https:\/\/github.com\/example-org\/app\/tree\/f1"[^>]* id="w-1"><i class="dot feat">/);
+  assert.doesNotMatch(html, /junk/);
 });
 
-test('render: PR chips and standalone extras', () => {
-  const threads = [th('r', null, 'root', 'running', 9, { pullRequests: [{ number: 3, state: 'merged' }, { number: 4, state: 'open' }] })];
-  const t3 = render(snap(threads));
-  assert.match(t3.html, /#3 merged/);
-  assert.match(t3.html, /#4 open/);
-  assert.doesNotMatch(t3.html, /--background:#/);
-  const solo = render(snap(threads), { standalone: true });
-  assert.match(solo.html, /http-equiv="refresh" content="30"/);
-  assert.match(solo.html, /--background:#/);
-  assert.doesNotMatch(render(snap(threads), { standalone: true, noRefresh: true }).html, /http-equiv/);
+test('render: drift chips, objective links and team stats', () => {
+  const m = green();
+  m.drift = { added: ['extra work'], dropped: [{ title: 'old ask', href: 't3-thread://thread/r' }] };
+  m.objectives[0].links = [{ kind: 'thread', label: 'L1', href: 't3-thread://thread/l1' }, { kind: 'branch', label: 'feat/a' }, { kind: 'ci', label: 'CI', href: 'https://ci.example/1', state: 'fail' }];
+  Object.assign(m.team[0], { rounds: [6, 8, 9], commits: 4, tests: '12 ✓', model: 'claude-sonnet-5-5', openFindings: '1 minor', doing: 'fix', href: 't3-thread://thread/l1', branch: 'feat/a' });
+  const { html } = render(m);
+  assert.match(html, /<span class="chip x" title="done but not asked">\+1<\/span>/);
+  assert.match(html, /<span class="chip bad" title="asked but dropped or blocked">−1<\/span>/);
+  assert.match(html, /＋ extra work/);
+  assert.match(html, /href="t3-thread:\/\/thread\/r"[^>]*>− old ask/);
+  assert.match(html, /<a class="chip" href="t3-thread:\/\/thread\/l1">L1 →<\/a>/); // T3 links open in place
+  assert.match(html, /<span class="br">feat\/a<\/span>/);
+  assert.match(html, /chip bad" href="https:\/\/ci.example\/1" target="_blank"/);
+  assert.match(html, /<small>Rounds<\/small><div class="spark">(<i[^>]*><\/i>){3}/);
+  assert.match(html, /class="g" style="height:14px"/);
+  for (const s of ['Commits', 'Tests', 'Model', 'Open', 'Doing']) assert.match(html, new RegExp(`<small>${s}</small>`));
+  assert.match(html, /sonnet-5-5/);
 });
 
-test('render accepts numeric timestamps', () => {
-  const r = render(snap([{ ...th('r', null, 'root', 'running', 1), createdAt: NOW - 60000, updatedAt: NOW }]));
-  assert.match(r.html, />1m 00s</);
+test('render: escapes all text and drops unsafe hrefs', () => {
+  const m = green();
+  m.title = '<img src=x onerror=alert(1)>';
+  m.objectives[0].title = '"><script>alert(2)</script>';
+  m.needsYou = [{ title: 'click <b>me</b>', href: 'javascript:alert(3)' }];
+  m.recent = [{ ts: NOW, title: "it's & done", href: 'data:text/html,x' }];
+  m.team[0].href = 'javascript:alert(4)';
+  const { html } = render(m);
+  assert.doesNotMatch(html, /<img src=x|<script>alert|javascript:|data:text/);
+  assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
+  assert.match(html, /it&#39;s &amp; done/);
+  assert.match(html, /<span class="row"><span class="ic">⚑<\/span><span class="t">click &lt;b&gt;me&lt;\/b&gt;/);
 });
 
-test('cli: reads a file and writes html, prints one JSON line', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'dash-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  await writeFile(join(dir, 's.json'), JSON.stringify(snap([th('r', null, 'root', 'running', 3)])));
-  const out = join(dir, 'sub', 'o.html');
-  const line = JSON.parse(execFileSync(process.execPath, [script, join(dir, 's.json'), '--out', out, '--standalone'], { encoding: 'utf8' }));
-  assert.deepEqual([line.out, line.done, line.rows], [out, false, 1]);
-  assert.match(await readFile(out, 'utf8'), /^<!doctype html>/);
+test('render: L2 rows fold to the last three finished plus a count, live ones always show', () => {
+  const m = green();
+  m.team[0].children = [1, 2, 3, 4, 5].map(i => ({ threadId: `c${i}`, title: `Critic round ${i}`, status: 'done', score: i + 4 }))
+    .concat({ threadId: 'w', title: 'Builder live', status: 'running' });
+  const { html } = render(m);
+  assert.match(html, /2 earlier done/);
+  assert.doesNotMatch(html, /Critic round 2</);
+  assert.match(html, /Critic round 5/);
+  assert.match(html, /data-s="run"><span class="d run"><\/span><span class="t">Builder live/);
+  assert.match(html, /1 L1 · 6 L2/);
 });
 
-test('cli: reads stdin and fails cleanly on a missing root', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'dash-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const ok = spawnSync(process.execPath, [script, '-', '--out', join(dir, 'o.html')], { input: JSON.stringify(snap([th('r', null, 'root', 'completed', 3)])), encoding: 'utf8' });
-  assert.equal(ok.status, 0);
-  assert.equal(JSON.parse(ok.stdout).done, true);
-  const bad = spawnSync(process.execPath, [script, '-', '--out', join(dir, 'b.html')], { input: JSON.stringify({ rootThreadId: 'nope', threads: [] }), encoding: 'utf8' });
-  assert.equal(bad.status, 1);
-  assert.match(bad.stderr, /not in snapshot/);
+test('render: final card says Done, standalone extras only when live', () => {
+  const m = { ...green(), final: true };
+  const fin = render(m, { standalone: true });
+  assert.equal(fin.done, true);
+  assert.match(fin.html, /✓ Done/);
+  assert.doesNotMatch(fin.html, /data-live|http-equiv/);
+  const live = render({ ...green(), team: [{ threadId: 'x', title: 'x', status: 'running', createdAt: at(3) }] }, { standalone: true });
+  assert.match(live.html, /http-equiv="refresh" content="30"/);
+  assert.match(live.html, /data-live/);
+  assert.match(live.html, /prefers-color-scheme:dark/);
+  assert.match(live.html, /--background:#ffffff/);
+  assert.doesNotMatch(render(green()).html, /--background:#/);
+  assert.doesNotMatch(render(green(), { standalone: true, noRefresh: true }).html, /http-equiv/);
+  assert.doesNotMatch(render(green()).html, /100vh|height:100%|body\{[^}]*background/);
 });
 
-test('since drops earlier requests and starts the clock at the request', () => {
-  const threads = [th('r', null, 'root', 'running', 600), th('old', 'r', 'old request', 'completed', 500), th('a', 'r', 'new', 'running', 20)];
+test('render: empty model still draws a card', () => {
+  const r = render({ title: 'Nothing yet', now: NOW, team: [] });
+  assert.match(r.html, /no agents yet/);
+  assert.match(r.html, /<span>–<\/span>/);
+  assert.doesNotMatch(r.html, /class="pipe"|class="strip"|id="you"|id="asked"/);
+  assert.doesNotMatch(r.html, /NaN|undefined/);
+});
+
+// ---------- end condition + cadence ----------
+
+test('end: all green ends; each open condition keeps it going', () => {
+  assert.deepEqual(ev(green()), { end: true, why: [], cadenceMs: 0 });
+  const cases = [
+    [m => { m.objectives[0].status = 'running'; }, /asked open/, CADENCE_IDLE],
+    [m => { m.objectives[0].status = 'blocked'; }, /asked open/, CADENCE_IDLE],
+    [m => { m.objectives[0].status = 'todo'; }, /asked open/, CADENCE_IDLE],
+    [m => { m.where[0].stage = 'feature'; }, /not on main/, CADENCE_IDLE],
+    [m => { m.where[0].stage = 'local'; }, /not on main/, CADENCE_IDLE],
+    [m => { m.team[0].status = 'running'; }, /agents active/, CADENCE_ACTIVE],
+    [m => { m.team[0].children[0].status = 'waiting'; m.team[0].children[0].round = 1; }, /review round open/, CADENCE_ACTIVE],
+    [m => { m.prs[0].state = 'open'; m.prs[0].ci = 'running'; }, /CI running/, CADENCE_ACTIVE],
+    [m => { m.prs[0].state = 'open'; m.prs[0].ci = 'pass'; }, /PR open/, CADENCE_IDLE],
+  ];
+  for (const [mut, re, cad] of cases) {
+    const m = green(); mut(m);
+    const r = ev(m);
+    assert.equal(r.end, false, String(re));
+    assert.match(r.why.join(','), re);
+    assert.equal(r.cadenceMs, cad, String(re));
+  }
+});
+
+test('end: settled local work and closed PR branches do not block; user-only items keep it at 60 min', () => {
+  const m = green();
+  m.where.push({ label: 'skill files', stage: 'local', settled: true }, { label: 'old', stage: 'feature', closed: true });
+  assert.equal(ev(m).end, true);
+  m.needsYou = [{ title: 'Approve the release', kind: 'approve' }];
+  assert.deepEqual(ev(m), { end: false, why: ['1 need you'], cadenceMs: CADENCE_IDLE });
+});
+
+// ---------- v1 snapshot compatibility ----------
+
+test('v1 snapshot converts to a model: team from threads, PR chips, since, dashboard thread hidden', () => {
+  const threads = [
+    th('r', null, 'Root <task>', 'running', 600, { pullRequests: [{ number: 3, state: 'merged', url: 'https://github.com/example-org/app/pull/3' }] }),
+    th('old', 'r', 'old request', 'completed', 500),
+    th('a', 'r', 'Lead A', 'running', 20, { link: 't3-thread://thread/a' }),
+    th('c', 'a', 'Critic round 2 · 8/10', 'completed', 10),
+    th('d', 'r', '📊 task dashboard', 'running', 19),
+  ];
   const r = render(snap(threads, { since: at(25) }));
   assert.equal(r.rows, 2);
-  assert.doesNotMatch(r.html, /old request/);
-  assert.match(r.html, />25m 00s</);
+  assert.doesNotMatch(r.html, /old request|📊/);
+  assert.match(r.html, /Root &lt;task&gt;/);
+  assert.match(r.html, /⏱ <b>25m 00s<\/b>/);
+  assert.match(r.html, /href="t3-thread:\/\/thread\/a"/);
+  assert.match(r.html, /8\/10/);
+  assert.match(r.html, /1 merged/);
+  assert.equal(r.done, false);
+  assert.equal(fromSnapshot(snap(threads)).legacy, true);
 });
 
-test('fold shows the latest finished worker plus one summary row', () => {
-  const kids = [1, 2, 3, 4, 5].map(i => th(`k${i}`, 'a', `Critic round ${i} · ${i + 4}/10`, 'completed', 30 - i));
-  const rows = buildTree([th('r', null, 'root', 'running', 40), th('a', 'r', 'lead', 'running', 35), ...kids, th('w', 'a', 'live', 'running', 2)], 'r');
-  const out = fold(rows);
-  assert.equal(out.length, 5);
-  assert.equal(out.find(r => r.summary).t.title, '4 done');
-  assert.equal(out.find(r => r.summary).score, 8);
-  const r = render(snap([th('r', null, 'root', 'running', 40), th('a', 'r', 'lead', 'running', 35), ...kids, th('w', 'a', 'live', 'running', 2)]));
-  assert.match(r.html, /<b>5<\/b>/); // header still counts every finished thread
-});
-
-test('height is capped for html_render and rows are capped', () => {
-  const threads = [th('r', null, 'root', 'running', 900)];
-  for (let i = 0; i < 150; i++) threads.push(th(`a${i}`, 'r', `lead ${i}`, 'running', 800 - i));
-  const r = render(snap(threads));
-  assert.ok(r.height <= 2000);
-  assert.ok(r.rows <= 66);
+test('v1 snapshot: finished tree is final; failures say Ended; pending lead is not done', () => {
+  const done = render(snap([th('r', null, 'root', 'completed', 30), th('a', 'r', 'a', 'completed', 20)]));
+  assert.equal(done.done, true);
+  assert.match(done.html, /✓ Done/);
+  const failed = render(snap([th('r', null, 'root', 'completed', 30), th('a', 'r', 'a', 'failed', 20)]));
+  assert.equal(failed.done, true);
+  assert.match(failed.html, />Ended</);
+  assert.match(failed.html, /<b>1<\/b> failed/);
+  assert.equal(render(snap([th('r', null, 'root', 'completed', 9, { pendingBackgroundTasks: [{ taskId: 'a' }] })])).done, false);
+  // an open PR known only from thread metadata does not keep a v1 card alive
+  assert.equal(render(snap([th('r', null, 'root', 'completed', 9, { pullRequestCount: 2, openPullRequestCount: 1 })])).done, true);
 });
 
 test('bad input cannot inject script or print NaN', () => {
@@ -173,80 +268,186 @@ test('bad input cannot inject script or print NaN', () => {
   assert.doesNotMatch(r.html, /NaN/);
 });
 
-test('cli --state merges ticks by threadId', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'dash-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const state = join(dir, 'state.json'), out = join(dir, 'o.html');
-  const run = threads => JSON.parse(execFileSync(process.execPath, [script, '-', '--state', state, '--out', out], { input: JSON.stringify(snap(threads)), encoding: 'utf8' }));
-  assert.equal(run([th('r', null, 'root', 'running', 9), th('a', 'r', 'a', 'running', 5)]).rows, 2);
-  const second = run([th('a', 'r', 'a', 'completed', 5)]);
-  assert.equal(second.rows, 2);
-  assert.equal(JSON.parse(await readFile(state, 'utf8')).threads.find(x => x.threadId === 'a').status, 'completed');
+// ---------- state helpers ----------
+
+test('changed: reports new and moved threads in scope only, and logs starts and finishes', () => {
+  const s = emptyState();
+  const list = [th('r', null, 'root', 'running', 90), th('a', 'r', 'Lead', 'running', 20, { link: 't3-thread://thread/a', extra: 'dropped' }),
+    th('old', 'r', 'old', 'completed', 80), th('x', null, 'other', 'running', 5), th('d', 'r', '📊 dash', 'running', 10)];
+  const r1 = changed(s, { threads: list }, { root: 'r', since: at(30), title: 'T' });
+  assert.deepEqual(r1, { changed: ['r', 'a'], fresh: ['a'], root: true });
+  assert.deepEqual(Object.keys(s.threads).sort(), ['a', 'r']);
+  assert.equal(s.threads.a.extra, undefined); // only list metadata is kept
+  assert.equal(s.model.recent.at(-1).title, '▶ Lead');
+  assert.deepEqual(changed(s, list), { changed: [], fresh: [], root: false });
+  const moved = list.map(t => (t.threadId === 'a' ? { ...t, status: 'completed', title: 'Lead', updatedAt: at(1) } : t));
+  assert.deepEqual(changed(s, moved), { changed: ['a'], fresh: [], root: false });
+  assert.equal(s.model.recent.at(-1).title, '✓ Lead');
+  assert.equal(s.model.recent.at(-1).href, 't3-thread://thread/a');
+  // a child of a known thread arriving alone is still in scope
+  assert.deepEqual(changed(s, [th('a1', 'a', 'Critic round 1', 'running', 2)]).fresh, ['a1']);
 });
 
-test('PR counts show when the list row has no PR array', () => {
-  const r = render(snap([th('r', null, 'root', 'running', 9, { pullRequests: [], pullRequestCount: 3, openPullRequestCount: 1 })]));
-  assert.match(r.html, /1 open/);
-  assert.match(r.html, /2 done/);
-  assert.doesNotMatch(r.html, /2 merged/); // header must not call count-only PRs merged
-  const l = render(snap([th('r', null, 'root', 'running', 9, { linkedPullRequest: { number: 5, state: 'merged' } })]));
-  assert.match(l.html, /#5 merged/);
+test('merge: keyed deep merge, removal, drift union, recent dedupe, team children flattened', () => {
+  const s = emptyState();
+  mergePatch(s, { rootThreadId: 'r', title: 'T', since: at(30), objectives: [{ id: 'a', title: 'A', status: 'running', links: [{ kind: 'thread', label: 'x' }] }],
+    needsYou: [{ id: 'n1', title: 'Approve' }, { title: 'Login' }], drift: { added: ['x'] }, recent: [{ ts: NOW, title: 'e' }],
+    team: [{ threadId: 'l1', commits: 2, children: [{ threadId: 'c1', score: 7 }] }], pipeline: { feature: [{ id: 'b', label: 'feat/b' }] } });
+  mergePatch(s, { objectives: [{ id: 'a', status: 'done' }, { id: 'b', title: 'B' }], needsYou: [{ id: 'n1', _remove: true }],
+    drift: { added: ['x', 'y'], dropped: [{ title: 'z' }] }, recent: [{ ts: NOW, title: 'e' }, { ts: NOW + 1, title: 'f' }],
+    team: [{ threadId: 'l1', tests: '9 ✓' }], where: [{ id: 'b', stage: 'main' }], prs: [{ number: 5, state: 'open' }], final: false });
+  assert.deepEqual([s.rootThreadId, s.title], ['r', 'T']);
+  assert.deepEqual(s.model.objectives.map(o => [o.id, o.status ?? null]), [['a', 'done'], ['b', null]]);
+  assert.equal(s.model.objectives[0].links.length, 1);
+  assert.deepEqual(s.model.needsYou.map(n => n.title), ['Login']);
+  assert.deepEqual(s.model.drift.added.map(d => d.title), ['x', 'y']);
+  assert.deepEqual(s.model.drift.dropped.map(d => d.title), ['z']);
+  assert.deepEqual(s.model.recent.map(e => e.title), ['e', 'f']);
+  assert.deepEqual(s.model.team.map(t => [t.threadId, t.commits, t.tests, t.score]), [['l1', 2, '9 ✓', undefined], ['c1', undefined, undefined, 7]]);
+  assert.equal(s.model.where[0].stage, 'main');
+  assert.equal(s.model.prs[0].number, 5);
 });
 
-test('a completed lead with pending work is waiting, not done', () => {
-  assert.equal(statusOf({ status: 'completed', pendingBackgroundTasks: [{ taskId: 't1' }] }), 'waiting');
-  assert.equal(statusOf({ status: 'completed', blockedOnThreadWait: true }), 'waiting');
-  assert.equal(render(snap([th('r', null, 'root', 'completed', 9, { pendingBackgroundTasks: [{ taskId: 'a' }, { taskId: 'b' }] })])).done, false);
+test('renderState: team from threads plus facts; two end ticks in a row make it final', () => {
+  const s = emptyState();
+  changed(s, [th('r', null, 'root', 'completed', 40), th('a', 'r', 'Lead', 'running', 30), th('c', 'a', 'Critic round 1 · 7/10', 'completed', 20), th('c2', 'a', 'Critic round 2 · 9/10', 'completed', 10)], { root: 'r', since: at(45), title: 'T' });
+  mergePatch(s, { team: [{ threadId: 'a', commits: 3, stage: 'feature' }], objectives: [{ id: 'o', title: 'O', status: 'running' }] });
+  let r = renderState(s, { now: NOW });
+  assert.deepEqual([r.done, r.end, r.cadenceMs, r.cadenceChanged], [false, false, CADENCE_ACTIVE, true]);
+  assert.match(r.html, /<small>Commits<\/small><b>3<\/b>/);
+  assert.match(r.html, /class="g" style="height:14px"/); // rounds sparkline from critic titles
+  assert.match(r.html, /<span class="chip mg">9\/10<\/span>/);
+  changed(s, [th('a', 'r', 'Lead', 'completed', 30, { updatedAt: at(1) })]);
+  mergePatch(s, { objectives: [{ id: 'o', status: 'done' }] });
+  r = renderState(s, { now: NOW });
+  assert.deepEqual([r.end, r.done, s.endTicks], [true, false, 1]);
+  r = renderState(s, { now: NOW });
+  assert.deepEqual([r.end, r.done, r.cadenceMs], [true, true, 0]);
+  assert.match(r.html, /✓ Done/);
+  mergePatch(s, { needsYou: [{ title: 'Merge #9' }] });
+  r = renderState(s, { now: NOW });
+  assert.deepEqual([r.end, r.done, s.endTicks, r.cadenceMs], [false, false, 0, CADENCE_IDLE]);
 });
 
-test('the dashboard thread is not part of the tree', () => {
-  const r = render(snap([th('r', null, 'root', 'completed', 9), th('d', 'r', '📊 task dashboard', 'running', 8)]));
-  assert.equal(r.rows, 1);
-  assert.equal(r.done, true);
+// ---------- stages ----------
+
+const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' } });
+async function repoPair(t) {
+  const d = await tmp(t);
+  const origin = join(d, 'origin.git'), work = join(d, 'work');
+  git(d, 'init', '-q', '--bare', '-b', 'main', origin);
+  git(d, 'clone', '-q', origin, work);
+  git(work, 'checkout', '-q', '-b', 'main');
+  const commit = async (f, msg) => { await writeFile(join(work, f), msg); git(work, 'add', f); git(work, 'commit', '-q', '-m', msg); };
+  await commit('a.txt', 'base');
+  git(work, 'push', '-q', '-u', 'origin', 'main');
+  git(work, 'remote', 'set-head', 'origin', 'main');
+  return { d, work, commit };
+}
+
+test('stages: local, feature, staging and main from a temp repo', async t => {
+  const { work, commit } = await repoPair(t);
+  git(work, 'checkout', '-q', '-b', 'merged'); await commit('m.txt', 'merged work');
+  git(work, 'push', '-q', '-u', 'origin', 'merged'); git(work, 'checkout', '-q', 'main'); git(work, 'merge', '-q', '--ff-only', 'merged'); git(work, 'push', '-q', 'origin', 'main');
+  git(work, 'checkout', '-q', '-b', 'staging'); git(work, 'push', '-q', '-u', 'origin', 'staging');
+  git(work, 'checkout', '-q', '-b', 'stg-work'); await commit('s.txt', 'stg work'); git(work, 'push', '-q', '-u', 'origin', 'stg-work');
+  git(work, 'checkout', '-q', 'staging'); git(work, 'merge', '-q', '--ff-only', 'stg-work'); git(work, 'push', '-q', 'origin', 'staging');
+  git(work, 'checkout', '-q', 'main'); git(work, 'checkout', '-q', '-b', 'pushed'); await commit('p.txt', 'pushed'); git(work, 'push', '-q', '-u', 'origin', 'pushed');
+  git(work, 'checkout', '-q', 'main'); git(work, 'checkout', '-q', '-b', 'unpushed'); await commit('u.txt', 'unpushed');
+  git(work, 'checkout', '-q', 'main'); git(work, 'checkout', '-q', '-b', 'dirty'); await writeFile(join(work, 'a.txt'), 'edited');
+  const r = stages(work, ['merged', 'stg-work', 'pushed', 'unpushed', 'dirty', 'ghost'], { gh: false });
+  const by = Object.fromEntries(r.branches.map(b => [b.branch, b]));
+  assert.deepEqual([r.main, r.staging], ['main', 'staging']);
+  assert.equal(by.merged.stage, 'main');
+  assert.equal(by['stg-work'].stage, 'staging');
+  assert.deepEqual([by.pushed.stage, by.pushed.pushed, by.pushed.commits], ['feature', true, 1]);
+  assert.deepEqual([by.unpushed.stage, by.unpushed.ahead], ['local', 1]);
+  assert.deepEqual([by.dirty.stage, by.dirty.dirty], ['local', true]);
+  assert.deepEqual([by.ghost.exists, by.ghost.stage], [false, null]);
+  assert.equal(r.where.length, 5);
+  assert.ok(r.where.every(w => !w.href)); // no GitHub remote, no links
+  assert.throws(() => stages(join(work, '..'), ['x'], { gh: false }), /not a git repo/);
 });
 
-test('overflow shows a +N more row', () => {
-  const threads = [th('r', null, 'root', 'running', 900)];
-  for (let i = 0; i < 90; i++) threads.push(th(`a${i}`, 'r', `lead ${i}`, 'running', 800 - i));
-  const r = render(snap(threads));
-  assert.equal(r.rows, 66);
-  assert.match(r.html, /\+26 more/);
+test('stages: reads PR state from gh and tolerates a missing gh', async t => {
+  const { d, work, commit } = await repoPair(t);
+  git(work, 'remote', 'set-url', '--push', 'origin', join(d, 'origin.git'));
+  git(work, 'checkout', '-q', '-b', 'feat/x'); await commit('x.txt', 'x'); git(work, 'push', '-q', '-u', 'origin', 'feat/x');
+  git(work, 'config', 'remote.origin.url', 'git@github.com:example-org/app.git');
+  const bin = join(d, 'bin');
+  await execFileSync('mkdir', ['-p', bin]);
+  const pr = [{ number: 7, url: 'https://github.com/example-org/app/pull/7', state: 'OPEN', baseRefName: 'main', headRefName: 'feat/x', reviewDecision: 'REVIEW_REQUIRED', mergeStateStatus: 'BEHIND', statusCheckRollup: [{ status: 'COMPLETED', conclusion: 'SUCCESS' }, { status: 'IN_PROGRESS', conclusion: '' }] }];
+  await writeFile(join(bin, 'gh'), `#!/bin/sh\necho '${JSON.stringify(pr)}'\n`);
+  await chmod(join(bin, 'gh'), 0o755);
+  const out = spawnSync(process.execPath, [script, 'stages', '--repo', work, '--branches', 'feat/x'], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  const r = json(out);
+  assert.equal(r.repo, 'https://github.com/example-org/app');
+  assert.deepEqual(r.prs[0], { number: 7, url: 'https://github.com/example-org/app/pull/7', state: 'open', ci: 'running', review: 'pending', behind: true, conflict: false, base: 'main', branch: 'feat/x' });
+  assert.deepEqual(r.where[0], { id: 'app:feat/x', label: 'feat/x', branch: 'feat/x', stage: 'feature', href: 'https://github.com/example-org/app/pull/7' });
+  // a broken gh is ignored
+  await writeFile(join(bin, 'gh'), '#!/bin/sh\nexit 1\n');
+  const r2 = json(spawnSync(process.execPath, [script, 'stages', '--repo', work, '--branches', 'feat/x'], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } }));
+  assert.deepEqual([r2.prs.length, r2.where[0].href], [0, 'https://github.com/example-org/app/tree/feat/x']);
 });
 
-test('cli: done needs two finished ticks; stale threads are pruned', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'dash-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const state = join(dir, 'state.json'), out = join(dir, 'o.html');
-  const run = threads => JSON.parse(execFileSync(process.execPath, [script, '-', '--state', state, '--out', out], { input: JSON.stringify(snap(threads, { since: at(60) })), encoding: 'utf8' }));
-  const fin = [th('r', null, 'root', 'completed', 30), th('a', 'r', 'a', 'completed', 20), th('other', 'zzz', 'other team', 'running', 10), th('old', 'r', 'old', 'running', 90)];
+test('prFromGh maps merged, failing and conflicting PRs', () => {
+  assert.equal(prFromGh(null), null);
+  const p = prFromGh({ number: 1, state: 'MERGED', statusCheckRollup: [{ state: 'SUCCESS' }], reviewDecision: 'APPROVED', mergeStateStatus: 'CLEAN' });
+  assert.deepEqual([p.state, p.ci, p.review, p.behind, p.conflict], ['merged', 'pass', 'approved', false, false]);
+  const f = prFromGh({ number: 2, state: 'CLOSED', statusCheckRollup: [{ conclusion: 'FAILURE' }], reviewDecision: 'CHANGES_REQUESTED', mergeStateStatus: 'DIRTY' });
+  assert.deepEqual([f.state, f.ci, f.review, f.conflict], ['closed', 'fail', 'changes', true]);
+  assert.equal(prFromGh({ number: 3, state: 'OPEN' }).ci, 'none');
+});
+
+// ---------- CLI ----------
+
+test('cli: changed, merge, render with state', async t => {
+  const d = await tmp(t);
+  const S = join(d, 'state.json'), L = join(d, 'list.json'), P = join(d, 'patch.json'), O = join(d, 'out', 'card.html');
+  await writeFile(L, JSON.stringify({ threads: [th('r', null, 'root', 'running', 40), th('a', 'r', 'Lead', 'running', 30)] }));
+  assert.deepEqual(json(cli(['changed', '--state', S, '--threads', L, '--root', 'r', '--since', at(45), '--title', 'Task'])), { changed: ['r', 'a'], fresh: ['a'], root: true });
+  await writeFile(P, JSON.stringify({ objectives: [{ id: 'o', title: 'Do it', status: 'running' }] }));
+  assert.equal(json(cli(['merge', '--state', S, '--patch', P])).objectives, 1);
+  const r = json(cli(['render', '--state', S, '--out', O]));
+  assert.deepEqual([r.out, r.done, r.end, r.cadenceMs], [O, false, false, CADENCE_ACTIVE]);
+  assert.ok(r.why.includes('1 asked open'));
+  assert.ok(Number.isInteger(r.height));
+  assert.match(await readFile(O, 'utf8'), /^<!doctype html>.*Task/s);
+  assert.equal((await loadState(S)).cadenceMs, CADENCE_ACTIVE);
+});
+
+test('cli: render a model file, standalone, and errors', async t => {
+  const d = await tmp(t);
+  const M = join(d, 'm.json'), O = join(d, 'o.html');
+  await writeFile(M, JSON.stringify(green()));
+  const r = json(cli(['render', M, '--out', O, '--standalone']));
+  assert.deepEqual([r.done, r.end, r.cadenceMs], [false, true, 0]);
+  assert.match(await readFile(O, 'utf8'), /http-equiv="refresh"/);
+  assert.match(cli(['render', '--state', join(d, 'none.json'), '--out', O]).stderr, /no root/);
+  assert.match(cli(['changed', '--threads', M]).stderr, /--state is required/);
+  assert.match(cli(['merge', '--state']).stderr, /--state needs a value/);
+  assert.match(cli(['stages', '--repo', d]).stderr, /--branches is required/);
+});
+
+test('cli v1: snapshot file or stdin, --state merges ticks, done needs two finished ticks', async t => {
+  const d = await tmp(t);
+  await writeFile(join(d, 's.json'), JSON.stringify(snap([th('r', null, 'root', 'running', 3), th('a', 'r', 'a', 'running', 2)])));
+  const out = join(d, 'sub', 'o.html');
+  const line = json(cli([join(d, 's.json'), '--out', out, '--standalone']));
+  assert.deepEqual([line.out, line.done, line.rows], [out, false, 1]);
+  assert.match(await readFile(out, 'utf8'), /^<!doctype html>/);
+  const bad = cli(['-', '--out', join(d, 'b.html')], JSON.stringify({ rootThreadId: 'nope', threads: [] }));
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /not in snapshot/);
+  assert.match(cli(['-', '--out', join(d, 'b.html')], JSON.stringify(snap([th('r', null, 'r', 'running', 1)], { since: '<SINCE>' }))).stderr, /since is not a time/);
+  assert.match(cli(['-', '--out'], '{}').stderr, /--out needs a value/);
+  const state = join(d, 'state.json');
+  const run = (threads, since = at(60)) => json(cli(['-', '--state', state, '--out', out], JSON.stringify(snap(threads, { since }))));
+  const fin = [th('r', null, 'root', 'completed', 30), th('a', 'r', 'a', 'completed', 20), th('other', 'zzz', 'other', 'running', 10), th('old', 'r', 'old', 'running', 90)];
   assert.equal(run(fin).done, false);
-  assert.equal(run(fin).done, true);
+  assert.equal(run([th('a', 'r', 'a', 'completed', 20)]).done, true); // merged by threadId with the saved root
   assert.deepEqual(JSON.parse(await readFile(state, 'utf8')).threads.map(x => x.threadId).sort(), ['a', 'r']);
+  assert.equal(run(fin, at(5)).done, false); // a new request resets the count
   assert.equal(run([th('r', null, 'root', 'running', 30)]).done, false);
   assert.equal(JSON.parse(await readFile(state, 'utf8')).finishedTicks, 0);
-});
-
-test('cli rejects a bad since and a missing --out value', () => {
-  const bad = spawnSync(process.execPath, [script, '-', '--out', '/tmp/x-unused.html'], { input: JSON.stringify(snap([th('r', null, 'r', 'running', 1)], { since: '<SINCE>' })), encoding: 'utf8' });
-  assert.equal(bad.status, 1);
-  assert.match(bad.stderr, /since is not a time/);
-  const noOut = spawnSync(process.execPath, [script, '-', '--out'], { input: '{}', encoding: 'utf8' });
-  assert.equal(noOut.status, 1);
-  assert.match(noOut.stderr, /--out needs/);
-});
-
-test('an L1 spawned just before since is lost, so docs say to capture since first', () => {
-  const r = render(snap([th('r', null, 'root', 'running', 10), th('a', 'r', 'lead', 'running', 10.01)], { since: at(10) }));
-  assert.equal(r.rows, 1); // documents the behavior: SINCE must be captured before the first spawn
-});
-
-test('cli: a new request resets the done count; --state needs a value', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'dash-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const state = join(dir, 's.json'), out = join(dir, 'o.html');
-  const run = (threads, since) => JSON.parse(execFileSync(process.execPath, [script, '-', '--state', state, '--out', out], { input: JSON.stringify(snap(threads, { since })), encoding: 'utf8' }));
-  const fin = [th('r', null, 'root', 'completed', 30)];
-  run(fin, at(60)); assert.equal(run(fin, at(60)).done, true);
-  assert.equal(run(fin, at(5)).done, false);
-  assert.equal(spawnSync(process.execPath, [script, '-', '--state'], { input: '{}', encoding: 'utf8' }).status, 1);
 });
