@@ -27,7 +27,12 @@ and [Semantic Versioning](https://semver.org/).
 - A thread waiting for your input adds its own Needs-you row and keeps the
   watcher at the 60-minute cadence.
 - `stages` counts squash-merged branches and merged PRs with a deleted branch as
-  Main, and a new branch with no commits as Local.
+  Main, and a new branch with no commits as Local. A never-pushed branch merged
+  locally (fast-forward or `--no-ff`) is Main, judged by its reflog and the
+  local main; a branch deleted without a merged PR leaves the board.
+- An `idle` thread with nothing pending counts as done.
+- The first ending render asks for a 5-minute tick, so the Done card is
+  confirmed soon instead of after a full interval.
 - PR watch and unwatch calls stay listed until the watcher confirms them.
 - The Asked mini bar keeps a fixed segment width.
 
