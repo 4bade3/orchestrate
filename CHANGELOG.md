@@ -35,7 +35,14 @@ and [Semantic Versioning](https://semver.org/).
 - `stages` checks each branch's own worktree for uncommitted changes, and a
   worktree branch started from `origin/main` stays Local until it has commits.
 - A branch merged only into the local main shows as Main with a "Push main"
-  Needs-you row until main is pushed.
+  Needs-you row until main is pushed; `changed` keeps re-checking it, so the
+  row clears on the tick after the push even when no thread changed.
+- A branch pushed before it had commits, or only on the remote at main's tip,
+  shows as Feature instead of Main. Work that landed in main and was then
+  reset away on its branch (squash then `reset --hard main`, or reset to an
+  already merged commit) counts as Main instead of staying Local.
+- `stages` uses full refs, so a tag named like a branch or like main cannot
+  change a stage.
 - A watcher fact's `status` no longer overrides the thread's own status.
 - An `idle` thread with nothing pending counts as done.
 - The first ending render asks for a 5-minute tick, so the Done card is

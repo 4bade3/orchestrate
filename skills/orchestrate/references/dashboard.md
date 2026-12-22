@@ -51,7 +51,12 @@ LINK = { kind: thread | branch | pr | ci | url, label, href?, state? }
   no background tasks, thread wait or input pending counts as done.
 - A Main row with `unpushed: true` (from `stages`: merged into the local main
   only) adds one Needs-you row `push-main` ("Push main"); it drops out once
-  no Main row is unpushed.
+  no Main row is unpushed. `changed` lists such branches in `branches` every
+  tick, so the tick after the user pushes main clears the flag even though no
+  thread changed.
+- Main means the work reached main once. Work merged and then reverted on
+  main still shows Main; send `{id, "settled":true}` or `_remove` for it if
+  it should not count.
 - A v1 snapshot (`{rootThreadId, title, since, threads}`) still renders: it
   becomes a model with the team from threads.
 
@@ -88,11 +93,11 @@ All print one JSON line. `S` is the state file.
 
 | Command | Does |
 | --- | --- |
-| `changed --state S --threads list.json --root R --since T --title X` | Stores thread metadata; prints `{changed, fresh, root, branches, known}`: in-scope thread ids whose `updatedAt` moved or are new, whether the root moved, the branches not yet on main, and `known = {objectives:[{id,title,status}], needsYou:[{id,title}], drift:{added:[{id,title}], dropped:[{id,title}]}}`, what the board already holds. Logs started and finished threads to Recent. |
+| `changed --state S --threads list.json --root R --since T --title X` | Stores thread metadata; prints `{changed, fresh, root, branches, known}`: in-scope thread ids whose `updatedAt` moved or are new, whether the root moved, the branches to re-check (not yet on main, or Main with `unpushed:true`), and `known = {objectives:[{id,title,status}], needsYou:[{id,title}], drift:{added:[{id,title}], dropped:[{id,title}]}}`, what the board already holds. Logs started and finished threads to Recent. |
 | `merge --state S --patch patch.json` | Deep-merges facts. Lists merge by key (`id`, `threadId`, PR `url`, `where.id`); objectives, Needs you and drift fall back to the same title and get `id` = a slug of the title when none is given; `"_remove": true` deletes an item (by id, or by title); Recent is a union. `{"watched":[url]}` / `{"unwatched":[url]}` confirm PR watch calls. |
 | `render --state S --out F` | Renders; prints `{out, height, done, end, why, cadenceMs, cadenceChanged, watch, unwatch, rows}`. `watch`/`unwatch` list PR urls to (un)watch; each url stays listed every render until `merge` confirms it. Add `--standalone` for a browser page, `--open` to open every section. |
 | `render model.json --out F` | Renders a hand-written model (no state). |
-| `stages --repo DIR --branches a,b` | Read-only git/gh: per branch, Local (uncommitted changes in its own worktree, unpushed commits, or a never-pushed branch whose reflog shows no commit of its own still in main: one that only synced with a fast-forward or rebase, or had its commit reset away), Feature (pushed or open PR), Staging (in `staging`/`develop`/`dev`), Main (in the default branch, local or remote, so a fast-forward or `--no-ff` merge of a never-pushed branch counts, with `unpushed:true` on the row while only the local main has it; its change already in it after a squash or rebase merge; or PR merged and the remote branch gone). A branch gone locally and remotely with no merged PR gets `gone:true` and a `{id, branch, "_remove":true}` where row, so `merge` drops it (its old tip is unknown; merged work is already on main). An upstream counts as pushed only when it is the same-name remote branch, so `git worktree add -b X <path> origin/main` stays Local until it has commits. Prints `{branches, where, prs}` ready to merge. Works without gh or a remote. |
+| `stages --repo DIR --branches a,b` | Read-only git/gh: per branch, Local (uncommitted changes in its own worktree, unpushed commits, or a never-pushed branch with nothing ahead of main and no own work: one that only synced with a fast-forward or rebase, or had its commits reset away unmerged), Feature (pushed or open PR; also a pushed or remote-only branch with nothing ahead of main and no own work, such as `git switch -c x; git push -u origin x`), Staging (in `staging`/`develop`/`dev`), Main (in the default branch, local or remote, so a fast-forward or `--no-ff` merge of a never-pushed branch counts, with `unpushed:true` on the row while only the local main has it; its change already in it after a squash or rebase merge; or PR merged and the remote branch gone). A branch with nothing ahead of main and no merged PR is Main only on own-work evidence: its reflog records a commit made on it (commit, amend, cherry-pick, a real merge) that is still in its history, or, when all were reset away, one whose change landed in main (`git merge --squash x` then `git reset --hard main` on x). A remote-only branch has no reflog, so without a merged PR it stays Feature; send `settled:true` if it is done. All git calls use full refs (`refs/heads/`, `refs/remotes/`), so a tag with a branch's name is ignored. A branch gone locally and remotely with no merged PR gets `gone:true` and a `{id, branch, "_remove":true}` where row, so `merge` drops it (its old tip is unknown; merged work is already on main). An upstream counts as pushed only when it is the same-name remote branch, so `git worktree add -b X <path> origin/main` stays Local until it has commits. Prints `{branches, where, prs}` ready to merge. Works without gh or a remote. |
 | `snapshot.json --out F [--state S]` | v1 usage, unchanged. |
 
 ## The watcher thread
@@ -163,7 +168,9 @@ S = <SCRATCH>/state-<ROOT>.json
    exactly.
 2) Run: D changed --state S --threads <SCRATCH>/list-<ROOT>.json --root <ROOT>
    --since <SINCE> --title "<TASK>"   It prints {changed, fresh, root, branches,
-   known}. known holds the objectives, needsYou and drift already on the board.
+   known}. branches: where rows not yet on main, plus Main rows still waiting
+   for a push of main (re-checked even when no thread changed). known holds
+   the objectives, needsYou and drift already on the board.
 3) If changed is empty, go to step 4. Otherwise t3_thread_read each changed id
    (view "messages", limit 20, maxCharsPerItem 1500); for <ROOT> read only user
    messages newer than <SINCE>. From what you read, build a patch. Reuse the
@@ -186,7 +193,8 @@ S = <SCRATCH>/state-<ROOT>.json
    A thread href is that thread's `link` from step 1, pasted as-is (the
    markdown form is fine). Never invent an href.
 4) For each repo dir in <REPO>, with the branches you saw in step 3 plus
-   `branches` from step 2 (skip if none):
+   every one of `branches` from step 2, even when changed was empty (skip
+   only if both are empty):
    run D stages --repo <dir> --branches <b1,b2>  and put its "where" and "prs"
    into the patch. Send {id, "_remove":true} for a where row of deleted or
    abandoned work, and {id, "settled":true} for local-only work meant to stay
