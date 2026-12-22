@@ -298,6 +298,58 @@ test('changed: reports new and moved threads in scope only, and logs starts and 
   assert.deepEqual(changed(s, [th('a1', 'a', 'Critic round 1', 'running', 2)]).fresh, ['a1']);
 });
 
+test('changed prints known ids; merge reuses them, removes with _remove and never duplicates', () => {
+  const s = emptyState();
+  changed(s, [th('r', null, 'root', 'running', 40)], { root: 'r', since: at(45), title: 'T' });
+  mergePatch(s, { objectives: [{ id: 'fix-links', title: 'Fix links', status: 'running' }, { title: 'Add Tests', status: 'todo' }],
+    needsYou: [{ id: 'merge-1', kind: 'merge', title: 'Merge #1' }], drift: { added: [{ title: 'Extra docs' }], dropped: ['Old idea'] } });
+  const k = changed(s, [th('r', null, 'root', 'running', 40, { updatedAt: at(1) })]).known;
+  assert.deepEqual(k, {
+    objectives: [{ id: 'fix-links', title: 'Fix links', status: 'running' }, { id: 'add-tests', title: 'Add Tests', status: 'todo' }],
+    needsYou: [{ id: 'merge-1', title: 'Merge #1' }],
+    drift: { added: [{ id: 'extra-docs', title: 'Extra docs' }], dropped: [{ id: 'old-idea', title: 'Old idea' }] },
+  });
+  assert.deepEqual(known(s), k);
+  // a fresh session reuses ids (reworded titles update in place), a title-only repeat matches by title
+  mergePatch(s, { objectives: [{ id: 'fix-links', title: 'Fix all thread links', status: 'done' }, { title: 'add tests', status: 'running' }],
+    needsYou: [{ title: 'Merge #1' }], drift: { added: [{ id: 'extra-docs', title: 'More docs' }, { title: 'Extra docs' }] } });
+  assert.deepEqual(s.model.objectives.map(o => [o.id, o.title, o.status]), [['fix-links', 'Fix all thread links', 'done'], ['add-tests', 'add tests', 'running']]);
+  assert.equal(s.model.needsYou.length, 1);
+  assert.deepEqual(s.model.drift.added.map(d => [d.id, d.title]), [['extra-docs', 'More docs'], ['extra-docs-2', 'Extra docs']]);
+  // _remove by id for objectives, needsYou and drift; by title as a fallback
+  mergePatch(s, { objectives: [{ id: 'add-tests', _remove: true }], needsYou: [{ id: 'merge-1', _remove: true }],
+    drift: { added: [{ id: 'extra-docs-2', _remove: true }], dropped: [{ title: 'Old idea', _remove: true }] } });
+  assert.deepEqual(s.model.objectives.map(o => o.id), ['fix-links']);
+  assert.deepEqual([s.model.needsYou, s.model.drift.added.map(d => d.id), s.model.drift.dropped], [[], ['extra-docs'], []]);
+  // no running copy left behind, so the end condition is not blocked by a duplicate
+  const r = renderState(s, { now: NOW });
+  assert.ok(!r.why.includes('1 asked open'));
+});
+
+test('a thread waiting for input is user-pending: auto Needs-you row, 60 min cadence, removed when answered', () => {
+  const s = emptyState();
+  const link = MD('Lead · ask', 't3-thread://v2/abc/thread:a');
+  changed(s, [th('r', null, 'root', 'completed', 40, { pendingBackgroundTasks: [{ taskId: 'a' }] }), th('a', 'r', 'Lead', 'waiting', 30, { link, waitingForInput: true })],
+    { root: 'r', since: at(45), title: 'T' });
+  assert.equal(s.threads.a.waitingForInput, true);
+  let r = renderState(s, { now: NOW });
+  assert.deepEqual([r.end, r.cadenceMs], [false, CADENCE_IDLE]);
+  assert.ok(r.why.includes('1 need you'));
+  assert.match(r.html, /<a class="row" href="t3-thread:\/\/v2\/abc\/thread:a">.*Reply to Lead/);
+  assert.deepEqual(known(s).needsYou, [{ id: 'input:a', title: 'Reply to Lead' }]);
+  // the watcher adding the same id does not duplicate it
+  mergePatch(s, { needsYou: [{ id: 'input:a', kind: 'approve', title: 'Approve plan', href: link }] });
+  assert.equal(normalize({ ...s.model, rootThreadId: 'r', threads: Object.values(s.threads) }, NOW).needsYou.length, 1);
+  // something else running keeps the 15 min cadence
+  changed(s, [th('b', 'r', 'Other', 'running', 5)]);
+  assert.equal(renderState(s, { now: NOW }).cadenceMs, CADENCE_ACTIVE);
+  // answered: the row goes away, also the copy the watcher stored
+  changed(s, [th('a', 'r', 'Lead', 'running', 30, { link, waitingForInput: false, updatedAt: at(1) }), th('b', 'r', 'Other', 'completed', 5, { updatedAt: at(1) })]);
+  r = renderState(s, { now: NOW });
+  assert.ok(!r.why.some(w => w.includes('need you')));
+  assert.equal(r.cadenceMs, CADENCE_ACTIVE);
+});
+
 test('merge: keyed deep merge, removal, drift union, recent dedupe, team children flattened', () => {
   const s = emptyState();
   mergePatch(s, { rootThreadId: 'r', title: 'T', since: at(30), objectives: [{ id: 'a', title: 'A', status: 'running', links: [{ kind: 'thread', label: 'x' }] }],
@@ -364,6 +416,44 @@ test('renderState: PR watch and unwatch are listed until merge confirms them', (
   assert.deepEqual([renderState(s, { now: NOW }).unwatch, s.watched], [[], []]);
 });
 
+// ---------- thread links (t3_thread_list `link` is markdown) ----------
+
+const MD = (title, url) => `[${title}](${url})`;
+
+test('threadHref takes the url out of a markdown link or a bare url, sanitised', () => {
+  assert.equal(threadHref(MD('Critic round 1 · 9/10', 't3-thread://v2/abc/thread:x')), 't3-thread://v2/abc/thread:x');
+  assert.equal(threadHref(MD('L1: fix [C1] (links) & "quotes" <b>', 't3-thread://v2/abc/thread:delegated-task:command%3Amcp%3A1')), 't3-thread://v2/abc/thread:delegated-task:command%3Amcp%3A1');
+  assert.equal(threadHref(MD('a](b) c', 't3-thread://v2/abc/thread:y')), 't3-thread://v2/abc/thread:y');
+  assert.equal(threadHref('t3-thread://v2/abc/thread:z'), 't3-thread://v2/abc/thread:z');
+  assert.equal(threadHref(MD('PR', 'https://github.com/example-org/app/pull/1')), 'https://github.com/example-org/app/pull/1');
+  assert.equal(threadHref(MD('x', 'javascript:alert(1)')), null);
+  assert.equal(threadHref(MD('x', 'javascript:alert')), null);
+  assert.equal(threadHref('javascript:alert(1)'), null);
+  assert.equal(threadHref(MD('x', 'file:///etc/passwd')), null);
+  assert.equal(threadHref('[no url]'), null);
+  assert.equal(threadHref(null), null);
+});
+
+test('markdown thread links become clickable everywhere: team, children, recent, objectives, needsYou, drift', () => {
+  const s = emptyState();
+  const L = id => MD(`Critic round 1 · 9/10 [${id}] (x) & <y>`, `t3-thread://v2/abc/thread:${id}`);
+  changed(s, [th('r', null, 'root', 'running', 40, { link: L('r') }), th('a', 'r', 'Lead [one]', 'running', 30, { link: L('a') }),
+    th('c', 'a', 'Critic round 1 · 9/10', 'completed', 20, { link: L('c') }), th('j', 'r', 'Evil', 'running', 10, { link: MD('x', 'javascript:alert(1)') })],
+  { root: 'r', since: at(45), title: 'T' });
+  assert.equal(s.threads.a.link, 't3-thread://v2/abc/thread:a'); // stored as a bare url
+  assert.equal(s.threads.j.link, undefined);
+  assert.equal(s.model.recent.find(e => e.title === '▶ Lead [one]').href, 't3-thread://v2/abc/thread:a');
+  mergePatch(s, {
+    objectives: [{ id: 'o', title: 'O', status: 'running', links: [{ kind: 'thread', label: 'L1', href: L('a') }] }],
+    needsYou: [{ id: 'n', kind: 'approve', title: 'Approve', href: L('n') }], drift: { added: [{ title: 'extra', href: L('d') }] },
+    recent: [{ ts: NOW, title: 'note', href: L('e') }], team: [{ threadId: 'a', href: L('a') }],
+  });
+  const { html } = renderState(s, { now: NOW, open: true });
+  for (const id of ['a', 'c', 'n', 'd', 'e']) assert.ok(html.includes(`href="t3-thread://v2/abc/thread:${id}"`), id);
+  assert.ok(!html.includes('javascript:'));
+  assert.ok(!html.includes('](')); // no raw markdown in an href
+});
+
 // ---------- stages ----------
 
 const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' } });
@@ -402,6 +492,36 @@ test('stages: local, feature, staging and main from a temp repo', async t => {
   assert.equal(r.where.length, 5);
   assert.ok(r.where.every(w => !w.href)); // no GitHub remote, no links
   assert.throws(() => stages(join(work, '..'), ['x'], { gh: false }), /not a git repo/);
+});
+
+test('stages: squash merges count as Main, a new empty branch is Local, a deleted remote with a merged PR is Main', async t => {
+  const { d, work, commit } = await repoPair(t);
+  // squash-merged into main, never pushed
+  git(work, 'checkout', '-q', '-b', 'sq'); await commit('q1.txt', 'one'); await commit('q2.txt', 'two');
+  git(work, 'checkout', '-q', 'main'); git(work, 'merge', '-q', '--squash', 'sq'); git(work, 'commit', '-q', '-m', 'squash sq');
+  // squash-merged, then main changed the same file again (merge-tree conflicts; patch-id still matches)
+  git(work, 'checkout', '-q', '-b', 'sq2'); await commit('a.txt', 'v2');
+  git(work, 'checkout', '-q', 'main'); git(work, 'merge', '-q', '--squash', 'sq2'); git(work, 'commit', '-q', '-m', 'squash sq2');
+  await commit('a.txt', 'v3');
+  // pushed, squash-merged, remote branch deleted, local still "ahead"
+  git(work, 'checkout', '-q', '-b', 'gone'); await commit('g.txt', 'gone'); git(work, 'push', '-q', '-u', 'origin', 'gone');
+  git(work, 'checkout', '-q', 'main'); git(work, 'merge', '-q', '--squash', 'gone'); git(work, 'commit', '-q', '-m', 'squash gone');
+  git(work, 'push', '-q', 'origin', 'main'); git(work, 'push', '-q', 'origin', '--delete', 'gone');
+  // brand-new branch with no commits; real unmerged work stays Local
+  git(work, 'branch', 'fresh'); git(work, 'checkout', '-q', '-b', 'wip'); await commit('w.txt', 'wip'); git(work, 'checkout', '-q', 'main');
+  const r = stages(work, ['sq', 'sq2', 'gone', 'fresh', 'wip'], { gh: false });
+  const by = Object.fromEntries(r.branches.map(b => [b.branch, b.stage]));
+  assert.deepEqual(by, { sq: 'main', sq2: 'main', gone: 'main', fresh: 'local', wip: 'local' });
+  // with gh: a merged PR and no remote ref wins over Local, even when content checks would not
+  git(work, 'checkout', '-q', '-b', 'pr-gone'); await commit('x.txt', 'x'); git(work, 'push', '-q', '-u', 'origin', 'pr-gone');
+  git(work, 'push', '-q', 'origin', '--delete', 'pr-gone'); git(work, 'checkout', '-q', 'main');
+  const bin = join(d, 'bin');
+  execFileSync('mkdir', ['-p', bin]);
+  await writeFile(join(bin, 'gh'), `#!/bin/sh\necho '${JSON.stringify([{ number: 3, url: 'https://github.com/example-org/app/pull/3', state: 'MERGED', baseRefName: 'main', headRefName: 'pr-gone' }])}'\n`);
+  await chmod(join(bin, 'gh'), 0o755);
+  const out = json(spawnSync(process.execPath, [script, 'stages', '--repo', work, '--branches', 'pr-gone'], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } }));
+  assert.equal(out.branches[0].stage, 'main');
+  assert.ok(out.branches[0].ahead > 0);
 });
 
 test('stages: reads PR state from gh and tolerates a missing gh', async t => {
