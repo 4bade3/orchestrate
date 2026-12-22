@@ -52,7 +52,13 @@ and [Semantic Versioning](https://semver.org/).
 - A never-pushed branch whose net change is empty (commit then revert, or only
   a merge of main) no longer shows as Main.
 - Documented how to drop "Push main" for good when main is never pushed:
-  `closed` on the unpushed Main rows.
+  `closed` on the unpushed rows.
+- Uncommitted changes on the main branch itself show as Local, not Main.
+- Merge-commit evidence needs the exact branch name and a branch that is not
+  newer than the merge, so `x` never matches `feat/x` and a reused name with no
+  new commit is not Main.
+- `changed` prints branches as `<repo>:<branch>` and `stages` skips other
+  repos' entries, so one repo's branches cannot add "Push main" in another.
 - A watcher fact's `status` no longer overrides the thread's own status.
 - An `idle` thread with nothing pending counts as done.
 - The first ending render asks for a 5-minute tick, so the Done card is
