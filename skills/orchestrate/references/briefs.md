@@ -15,7 +15,7 @@ Review: <rlN, default rl-1>
 Known provider blocks: <none | codex blocked until <time> | ...>
 Constraints: <out of scope, no push, no deploy, etc.>
 Return: result, final score, rounds run, provider blocks hit, remaining blockers, and the review rounds as JSON:
-rounds: [{"round": 1, "found": "<one plain sentence on what the review found>", "built": ["<model>", "<thread id or null>"], "reviewed": ["<model>", "<thread id or null>"], "score": "8/10"}]
+rounds: [{"round": 1, "found": "<one plain sentence on what the review found>", "built": ["<short model name, e.g. Opus 5.6>", "<thread id or null>"], "reviewed": ["<short model name>", "<thread id or null>"], "score": "8/10"}]
 Thread ids are the childThreadId values delegate_task returned.
 ```
 

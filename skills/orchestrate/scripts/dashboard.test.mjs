@@ -96,6 +96,21 @@ test('bad details are refused and nothing is written', t => {
   assert.equal(load(file).asked[0].rounds[1].round, '1');
 });
 
+test('one lead can cover several tasks, and a link is not a thread id', t => {
+  const { file, set } = setup(t);
+  set({ asked: [{ task: 'One' }, { task: 'Two' }], team: [{ task: '1,2', name: 'Lead', thread: 'l1' }] });
+  assert.equal(load(file).team[0].task, '1, 2');
+  for (const patch of [{ team: [{ thread: 'l1', task: '1, 9' }] }, { team: [{ thread: 'l1', task: ',' }] },
+    { team: [{ name: 'y', task: '9' }] }]) assert.throws(() => set(patch), /no task/);
+  const link = 't3-thread://v2/env/abc';
+  for (const patch of [{ team: [{ task: '1', name: 'x', thread: link }] }, { threads: [`[T](${link})`] },
+    { asked: [{ id: '1', sessions: [['Lead', 'https://app.t3.codes/threads/a/b']] }] }]) {
+    assert.throws(() => set(patch), /not its link/);
+  }
+  main(['remove', '--id', '1', '--user-asked', '--file', file], { env: {} });
+  assert.equal(load(file).team[0].task, '2');
+});
+
 test('team rows are matched by thread, and extra threads add up', t => {
   const { file, set } = setup(t);
   set({ asked: [{ task: 'One' }], team: [{ task: '1', name: 'Lead', thread: 'l1', status: 'Working' }], threads: ['b'], latest: 'x' });

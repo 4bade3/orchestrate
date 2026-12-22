@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const STATUSES = ['Not started', 'Working', 'In review', 'Needs you', 'Blocked', 'Done', 'Dropped'];
+export const STATUSES = ['Not started', 'Working', 'In review', 'Needs you', 'Blocked', 'On hold', 'Done', 'Dropped'];
 const STATES = ['Yes', 'Merged', 'No', 'Partly', 'Old version', 'Skipped', 'Not needed'];
 const STEPS = { local: 'Local', feature: 'Feature branch', pr: 'Pull request', main: 'Main', use: 'In use' };
 const GROUPS = ['asked', 'extra'];
@@ -36,7 +36,10 @@ const list = check => (value, at) => (Array.isArray(value)
   ? value.map((item, i) => check(item, `${at}[${i}]`)) : fail(`${at} must be a list`));
 const pair = check => (value, at) => (Array.isArray(value) && value.length === 2
   ? [text(value[0], `${at}[0]`), check(value[1], `${at}[1]`)] : fail(`${at} must be a pair`));
-const session = pair((value, at) => (value === null ? null : text(value, at)));
+const id = (value, at) => (text(value, at).includes('://') ? fail(`${at}: use the thread id, not its link`) : text(value, at));
+const session = pair((value, at) => (value === null ? null : id(value, at)));
+// One lead may cover several tasks: "6, 8".
+const taskIds = value => value.split(/[\s,]+/).filter(Boolean);
 
 function fields(value, at, checks) {
   if (!isObject(value)) fail(`${at} must be an object`);
@@ -66,7 +69,7 @@ const TASK = {
   steps: (value, at) => fields(value, at, Object.fromEntries(Object.keys(STEPS).map(key => [key, step]))),
   sessions: list(session), links: list(pair(url)), rounds: list(round),
 };
-const LEAD = { task: text, name: text, model: text, status: text, thread: text };
+const LEAD = { task: (value, at) => taskIds(text(value, at)).join(', '), name: text, model: text, status: text, thread: id };
 
 // null clears a detail; a task's id, name and status cannot be cleared.
 function patchFields(value, at, checks, fixed) {
@@ -82,7 +85,7 @@ function validate(data) {
   if (Number.isNaN(Date.parse(data.opened))) fail('opened must be a date');
   if (data.latest !== undefined) text(data.latest, 'latest');
   if (data.env !== undefined) text(data.env, 'env');
-  list(text)(data.threads, 'threads');
+  list(id)(data.threads, 'threads');
   list((lead, at) => fields(lead, at, LEAD))(data.team, 'team');
   const seen = new Set();
   for (const group of GROUPS) {
@@ -212,7 +215,7 @@ export function applyPatch(data, patch) {
       if (value !== data.project) fail(`Refused: the project is named "${data.project}". Only the user can ask to rename it.`);
     } else if (key === 'latest') data.latest = text(value, key);
     else if (key === 'env') data.env = text(value, key);
-    else if (key === 'threads') data.threads = [...new Set([...data.threads, ...list(text)(value, key)])];
+    else if (key === 'threads') data.threads = [...new Set([...data.threads, ...list(id)(value, key)])];
     else if (![...GROUPS, 'team'].includes(key)) fail(`${key} is not a known field`);
   }
   for (const group of GROUPS) {
@@ -243,7 +246,8 @@ export function applyPatch(data, patch) {
     }
     Object.assign(lead, set);
     for (const key of cleared) delete lead[key];
-    if (!GROUPS.some(group => data[group].some(task => task.id === lead.task))) fail(`${at}.task: there is no task ${lead.task}`);
+    const missing = taskIds(lead.task).find(wanted => !GROUPS.some(group => data[group].some(task => task.id === wanted)));
+    if (missing || !lead.task) fail(`${at}.task: there is no task ${missing ?? ''}`);
   })(patch.team === undefined ? [] : patch.team, 'team');
   return added;
 }
@@ -492,7 +496,10 @@ export function main(argv, { env = process.env, stdin = () => readFileSync(0, 'u
     update(file, data => {
       const group = GROUPS.find(name => data[name].some(task => task.id === options.id)) ?? fail(`There is no task ${options.id}`);
       data[group] = data[group].filter(task => task.id !== options.id);
-      data.team = data.team.filter(lead => lead.task !== options.id);
+      data.team = data.team.flatMap(lead => {
+        const left = taskIds(lead.task).filter(task => task !== options.id);
+        return left.length ? [{ ...lead, task: left.join(', ') }] : [];
+      });
     }, { gone: options.id });
     return { file, removed: options.id };
   }

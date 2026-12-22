@@ -64,14 +64,19 @@ added. `null` clears a detail. `steps` merge one by one. `rounds`,
   `score`, `asked` (what the user wanted), or `why` for an extra task
   (required), `result`, `how`, `left` (what remains), `steps`, `sessions`,
   `links`, `rounds`.
-- **Status:** Not started, Working, In review, Needs you, Blocked, Done, Dropped.
+- **Status:** Not started, Working, In review, Needs you, Blocked, On hold
+  (the user parked it), Done, Dropped.
 - **Steps:** `local`, `feature`, `pr`, `main`, `use` (in use), each
   `[state, note, link]`. State is Yes, Merged, No, Partly, Old version, Skipped
   or Not needed. An open PR is Partly. A missing step shows No. Set these from
   plain `git` and `gh` checks, not from memory.
-- **Rounds:** L1's `rounds` list, pasted as is. `{ "group": "Run 2" }` adds a
-  heading between runs.
-- **Team:** one row per lead, matched by `thread`. The script fills in the time.
+- **Rounds:** L1's `rounds` list, pasted as is. When a second lead or run works
+  on the same task, send the old rounds (from `show`), `{ "group": "Run 2" }` as a
+  heading, then the new ones: the list is replaced as a whole.
+- **Model names** (`built`, `reviewed`, `model`, and in rounds): the short name,
+  such as `Opus 5.6`, not the exact id, which does not fit the card.
+- **Team:** one row per lead, matched by `thread`. `task` may list several ids
+  (`"6, 8"`). The script fills in the time.
 - **Other:** `latest` is one line on the newest change. `threads` lists other
   main threads whose agents worked on this project, so their time counts too.
 - Use a thread id or `null` for a session. Links must be `http(s)`. Write for
@@ -129,6 +134,8 @@ a new brief to the agent that needs it. Never message a `childThreadId`.
 
 ## Thread ids for the Reviews table
 
+- L0 takes each lead's id, for `sessions` and `team`, from the `childThreadId`
+  that `delegate_task` returned.
 - L1 takes each builder's and critic's id from the `childThreadId` that
   `delegate_task` returned.
 - An agent started by `delegate_task` can print its own id with

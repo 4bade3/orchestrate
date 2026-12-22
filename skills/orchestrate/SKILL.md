@@ -157,7 +157,7 @@ Enable this with Add-on B, or when the user wants to follow the work on one
 card. It needs Node.js 22 or newer.
 
 L0 draws one card of all tasks in the user's own thread and answers under it.
-Read [dashboard.md](references/dashboard.md) before the first card: it has the
+Read [dashboard.md](references/dashboard.md) before you create the task file: it has the
 commands, the data shape and the no-T3 fallback.
 
 - **Start:** create the task file when a request first produces or changes
