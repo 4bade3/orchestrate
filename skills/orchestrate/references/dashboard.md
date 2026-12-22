@@ -60,7 +60,8 @@ added. `null` clears a detail. `steps` merge one by one. `rounds`,
 }
 ```
 
-- **Task:** `task` (short name), `status`, `branch`, `built`, `reviewed`,
+- **Task:** `task` (short name, about 25 characters; it cannot be
+  changed later), `status`, `branch`, `built`, `reviewed`,
   `score`, `asked` (what the user wanted), or `why` for an extra task
   (required), `result`, `how`, `left` (what remains), `steps`, `sessions`,
   `links`, `rounds`.
