@@ -3,6 +3,20 @@
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Live dashboard v2: a read-only watcher that shows one collapsed, clickable
+  card per request: asked items with drift, a Local/Feature/Staging/Main
+  pipeline, Needs you, the team with rounds and scores, and recent events.
+- `dashboard.mjs` renders a documented model and adds `changed`, `merge`,
+  `render` and `stages` commands, an end rule that waits until the work is on
+  main and nothing needs the user, and a 15/60-minute cadence. PRs are watched
+  for events, never fixed or merged. v1 snapshots still render.
+- New sample (`docs/dashboard-sample.*`, `docs/dashboard-sample-open.*`) and
+  the approved mockup in `docs/dashboard-mockup.html`.
+
 ## [0.2.0] - Unreleased
 
 ### Added

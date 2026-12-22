@@ -120,24 +120,58 @@ The host supports direct spawns only.
   Use both add-ons if you want T3 to carry out usage-based provider choices.
 
 - **C · Live dashboard.** With Add-on B, ask for the dashboard. L0 starts a
-  cheap thread that shows one picture of the team tree and refreshes it every
-  3 minutes. See [Live dashboard](#live-dashboard).
+  cheap, read-only watcher thread that shows the whole request as one card,
+  every 15 minutes while work runs and every 60 minutes while it waits on you.
+  See [Live dashboard](#live-dashboard).
 
 Edit the [model table](skills/orchestrate/references/models.md) to match
 your available models. Add any models you want the skill to rule out.
 
 ## Live dashboard
 
-Add-on C shows the whole team (L0, L1s, L2s) as one card: status dot,
-elapsed time, model, review round and score, and PRs. The thread posts
-a new card each tick (the last one is current) and stops itself when everything
-is done. It uses the cheapest model and a fresh session per 3-minute tick, so the cost stays low.
+Add-on C starts one read-only watcher thread per request. It reads only the
+threads that changed since its last tick, checks branches and PRs with
+read-only git and gh, and draws one card. Everything starts collapsed under a
+one-glance summary:
 
-![Sample dashboard card](docs/dashboard-sample.png)
+- **Hero:** a ring of asked items done, running and done agent counts, the
+  elapsed clock, a PR chip with CI state, and a ⚑ count of things that need you.
+- **Pipeline:** Local -> Feature -> Staging -> Main, with a count at each stop.
+- **Asked:** each thing you asked, with status and links, plus drift chips:
+  "＋" for work done but not asked, "−" for asked work that was dropped or blocked.
+- **Needs you, Team, Recent:** approvals and decisions only you can make; leads
+  and their builders and critics with rounds, scores, commits and tests; a
+  short event log.
 
-[Open the sample](docs/dashboard-sample.html) (the browser build, with its own background). In T3 the card uses the app theme, and only the newest card in the thread is current. Without T3, run
-`node skills/orchestrate/scripts/dashboard.mjs snapshot.json --standalone --out card.html`
-and open the file; it refreshes every 30 seconds. Details:
+Every part is clickable: strip segments, counts, ring, clock, ⚑, pipeline
+stops, PR and branch chips, and thread rows. The watcher ticks every 15 minutes
+while agents or CI run and every 60 minutes while only you or PR reviews are
+pending. It watches the PRs for events but never fixes or merges anything. It
+ends with a "Done" card only when everything asked is done or dropped, the work
+is on main, no agent or CI is running and nothing needs you.
+
+![Sample dashboard card, collapsed](docs/dashboard-sample.png)
+
+![Sample dashboard card with every section open](docs/dashboard-sample-open.png)
+
+[Open the sample](docs/dashboard-sample.html) (browser build, follows your
+light or dark theme) or the [approved mockup](docs/dashboard-mockup.html).
+In T3 the card uses the app theme and grows when you open a section; only the
+newest card in the thread is current.
+
+The renderer is a dependency-free script with small commands:
+
+```sh
+D=skills/orchestrate/scripts/dashboard.mjs
+node $D changed --state s.json --threads list.json --root <id> --since <iso>  # which threads moved
+node $D merge   --state s.json --patch patch.json                          # add facts
+node $D stages  --repo . --branches feat/a,feat/b                          # Local/Feature/Staging/Main
+node $D render  --state s.json --out card.html                             # draw; prints end, why, cadence
+node $D render  model.json --standalone --out card.html                    # without T3
+```
+
+`--standalone` adds a page background, a live clock and a 30-second refresh.
+The model, end rule and the watcher's prompts are in
 [dashboard.md](skills/orchestrate/references/dashboard.md).
 
 ## When to use it
