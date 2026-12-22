@@ -140,23 +140,27 @@ already in. It needs Node.js 22 or newer.
 
 - **At the top:** the project name, how long it has been open, total agent
   time, agents used, tasks done, and how many need you.
-- **Tasks:** what you asked for, then extra work with the reason for it. Each
-  row shows the status, branch, builder, reviewer, and score.
-- **An open row:** what you asked, the result, how far it got (local, feature
-  branch, pull request, main, in use), what is left, links to its sessions, and
-  each review round.
-- **Under the card:** a short reply with what changed, numbered questions for
-  you, and a recommendation. Answer by number.
+- **Tasks:** Needs you stays visible, followed by Working, Others when needed,
+  Done, and Team. OG marks requested work and XTR marks extra work. Rows show
+  branch, optional push or PR progress, builder, reviewer, and score.
+- **An open row:** request or reason, result, session links, and the lead's
+  report and review rounds when available. Decisions appear on a For you line
+  without opening the row.
+- **Under the card:** every manager reply has four parts in order. **TLDR**
+  includes any threads worth opening in T3. **Needs you** lists decisions by
+  number or says “Nothing right now.” **My recommendation** and **Next steps**
+  follow. Answer decisions by number.
 
 ![Sample task card with one row open](docs/dashboard-sample-open.png)
 
-The card is redrawn at most once per turn, and only when a task changed. There
-is no background thread and no schedule. Tasks are never deleted, renamed, or
+The card is redrawn at most once per turn when a change is visible to the
+user. A newer card folds older cards in the same thread to one line with a
+Show / Hide button. There is no background thread and no schedule. Tasks are never deleted, renamed, or
 renumbered unless you ask, and the script refuses an update that would do so.
 
 The task file is stored in `~/.agents/orchestrate/tasks/` on your machine.
-Agent time and count come from T3 Code's local records, read-only. If those are
-not available, the card leaves them out. Without T3 Code, the script writes a
+Agent time, counts and final reports come from T3 Code's local records when
+available, using read-only queries. Without T3 Code, the script writes a
 page for your browser:
 
 ```sh

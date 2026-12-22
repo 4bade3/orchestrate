@@ -7,9 +7,15 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const STATUSES = ['Not started', 'Working', 'In review', 'Needs you', 'Blocked', 'On hold', 'Done', 'Dropped'];
-const STATES = ['Yes', 'Merged', 'No', 'Partly', 'Old version', 'Skipped', 'Not needed'];
-const STEPS = { local: 'Local', feature: 'Feature branch', pr: 'Pull request', main: 'Main', use: 'In use' };
+export const STATUSES = ['Not started', 'Working', 'In review', 'Needs you', 'Blocked', 'Done', 'Dropped'];
+// The card groups tasks by who has to act. "Needs you" is always open, the rest start closed.
+const SECTIONS = [
+  ['Needs you', ['Needs you']],
+  ['Working', ['Working', 'In review']],
+  ['Others', ['Not started', 'Blocked', 'Dropped']],
+  ['Done', ['Done']],
+];
+const TAGS = { asked: 'OG', extra: 'XTR' };
 const GROUPS = ['asked', 'extra'];
 const fail = message => { throw new Error(message); };
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -47,13 +53,6 @@ function fields(value, at, checks) {
     Object.hasOwn(checks, key) ? checks[key](item, `${at}.${key}`) : fail(`${at}.${key} is not a known field`)]));
 }
 
-const step = (value, at) => {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 3) fail(`${at} must be [state, note, link]`);
-  const out = [oneOf(STATES)(value[0], at), value[1] ? text(value[1], at) : ''];
-  if (value[2]) out.push(url(value[2], at));
-  return out;
-};
-
 const round = (value, at) => {
   if (isObject(value) && 'group' in value) return fields(value, at, { group: text });
   const out = fields(value, at, {
@@ -64,9 +63,13 @@ const round = (value, at) => {
 };
 
 const TASK = {
-  id: text, task: text, status: oneOf(STATUSES), branch: text, built: text, reviewed: text, score,
+  id: text, task: text,
+  status: (value, at) => (value === 'On hold'
+    ? fail(`${at}: there is no "On hold". Use Needs you if the user has to act, or Working if an agent does`) : oneOf(STATUSES)(value, at)),
+  branch: text, built: text, reviewed: text, score,
   asked: text, why: text, result: text, how: text, left: text,
-  steps: (value, at) => fields(value, at, Object.fromEntries(Object.keys(STEPS).map(key => [key, step]))),
+  // How far work on `branch` got. Leave it out once the work is merged: then `branch` is main or staging.
+  at: (value, where) => (typeof value === 'string' && /^(Local|Pushed|PR #\d+)$/.test(value) ? value : fail(`${where} must be Local, Pushed or PR #<number>`)),
   sessions: list(session), links: list(pair(url)), rounds: list(round),
 };
 const LEAD = { task: (value, at) => taskIds(text(value, at)).join(', '), name: text, model: text, status: text, thread: id };
@@ -83,7 +86,6 @@ function validate(data) {
   if (!isObject(data) || typeof data.thread !== 'string' || !isObject(data.next)) fail('not a task file');
   text(data.project, 'project');
   if (Number.isNaN(Date.parse(data.opened))) fail('opened must be a date');
-  if (data.latest !== undefined) text(data.latest, 'latest');
   if (data.env !== undefined) text(data.env, 'env');
   list(id)(data.threads, 'threads');
   list((lead, at) => fields(lead, at, LEAD))(data.team, 'team');
@@ -93,6 +95,8 @@ function validate(data) {
     list((task, at) => {
       fields(task, at, TASK);
       for (const key of ['id', 'task', 'status']) if (!(key in task)) fail(`${at}.${key} is missing`);
+      if (task.status === 'Needs you' && !task.left) fail(`${at}.left is missing: say what the user has to do`);
+      if (task.at && !task.branch) fail(`${at}.at needs a branch`);
       if (seen.has(task.id)) fail(`task ${task.id} is there twice`);
       seen.add(task.id);
     })(data[group], group);
@@ -116,6 +120,33 @@ export function fileName(thread) {
   return `${slug || 'thread'}_${createHash('sha256').update(thread).digest('hex').slice(0, 16)}.json`;
 }
 
+// Keep legacy tasks readable without writing to their file at load time.
+function upgrade(task) {
+  if (task.status === 'On hold') task.status = 'Needs you';
+  if (task.status === 'Needs you' && task.left === undefined) {
+    task.left = 'Confirm what should happen next.';
+  }
+  if (!Object.hasOwn(task, 'steps')) return;
+  const steps = task.steps;
+  delete task.steps;
+  if (!isObject(steps)) return;
+  const reached = step => ['Yes', 'Merged', 'Partly'].includes(step?.[0]);
+  const pr = typeof steps.pr?.[1] === 'string' ? steps.pr[1].match(/PR #\d+/)?.[0] : null;
+  const href = steps.pr?.[2];
+  if (reached(steps.pr) && safeUrl(href) && (task.links === undefined || Array.isArray(task.links))) {
+    task.links ??= [];
+    if (!task.links.some(item => safeUrl(item?.[1]) === safeUrl(href))) task.links.push([pr ?? 'Pull request', href]);
+  }
+  if (['Yes', 'Merged'].includes(steps.main?.[0])) {
+    task.branch = 'main';
+    delete task.at;
+  } else if (task.branch && !task.at) {
+    if (reached(steps.pr) && pr) task.at = pr;
+    else if (reached(steps.feature)) task.at = 'Pushed';
+    else if (reached(steps.local)) task.at = 'Local';
+  }
+}
+
 export function load(file) {
   let source;
   try {
@@ -124,7 +155,12 @@ export function load(file) {
     fail(error.code === 'ENOENT' ? `No task file at ${file}. Run init first.` : `Cannot read ${file} (${error.code}). It was left as it is.`);
   }
   try {
-    return validate(JSON.parse(source));
+    const data = JSON.parse(source);
+    for (const group of GROUPS) {
+      if (Array.isArray(data?.[group])) for (const task of data[group]) if (isObject(task)) upgrade(task);
+    }
+    if (isObject(data)) delete data.latest; // older files had a "latest" line
+    return validate(data);
   } catch (error) {
     return fail(`${file} is damaged and was left as it is: ${error.message}. Fix it by hand or ask the user.`);
   }
@@ -213,13 +249,15 @@ export function applyPatch(data, patch) {
   for (const [key, value] of Object.entries(patch)) {
     if (key === 'project') {
       if (value !== data.project) fail(`Refused: the project is named "${data.project}". Only the user can ask to rename it.`);
-    } else if (key === 'latest') data.latest = text(value, key);
+    }
     else if (key === 'env') data.env = text(value, key);
     else if (key === 'threads') data.threads = [...new Set([...data.threads, ...list(id)(value, key)])];
+    else if (key === 'latest') fail('latest was removed. Put the outcome in the task’s result or the reply TLDR.');
     else if (![...GROUPS, 'team'].includes(key)) fail(`${key} is not a known field`);
   }
   for (const group of GROUPS) {
     list((item, at) => {
+      if (isObject(item) && Object.hasOwn(item, 'steps')) fail(`${at}.steps was removed. Use branch and optional at.`);
       const { set, cleared } = patchFields(item, at, TASK, ['id', 'task', 'status']);
       let task = data[group].find(other => other.id === set.id);
       if (set.id && !task) fail(`There is no task ${set.id} under ${group}. To add a task, leave out id.`);
@@ -233,7 +271,8 @@ export function applyPatch(data, patch) {
         data[group].push(task);
         added.push(task.id);
       }
-      Object.assign(task, set, set.steps && { steps: { ...task.steps, ...set.steps } });
+      if (cleared.includes('branch') || (set.branch && set.branch !== task.branch)) delete task.at;
+      Object.assign(task, set);
       for (const key of cleared) delete task[key];
     })(patch[group] === undefined ? [] : patch[group], group);
   }
@@ -254,6 +293,14 @@ export function applyPatch(data, patch) {
 
 // ---- times, from T3's own records ----
 
+const lastReview = task => task.rounds?.findLast(item => !item.group)?.reviewed;
+const mainThreads = data => new Set([data.thread, ...data.threads ?? []]);
+const taskLeads = (data, task) => [
+  ...(task.sessions ?? []),
+  ...data.team.filter(lead => taskIds(lead.task ?? '').includes(task.id)).map(lead => [lead.name, lead.thread]),
+];
+
+const REPORT_LIMIT = 12000;
 const t3Data = env => join(env.T3CODE_HOME || join(homedir(), '.t3'), 'userdata');
 
 // T3's database is private to T3, live and large. It is opened read-only, every query must use an
@@ -267,13 +314,13 @@ export function readTimes(data, dbPath) {
     db = new DatabaseSync(dbPath, { readOnly: true });
     db.exec('PRAGMA busy_timeout = 2000');
     const statements = new Map();
-    const query = (sql, value) => {
+    const query = (sql, ...values) => {
       if (!statements.has(sql)) {
-        const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(value);
+        const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...values);
         if (plan.some(line => /^SCAN/.test(line.detail))) fail('a query has no index');
         statements.set(sql, db.prepare(sql));
       }
-      return statements.get(sql).all(value);
+      return statements.get(sql).all(...values);
     };
     const T = 'orchestration_v2_projection_';
     const span = "sum((julianday(coalesce(completed_at, 'now')) - julianday(started_at)) * 86400) AS seconds, "
@@ -285,16 +332,71 @@ export function readTimes(data, dbPath) {
     // A built-in sub-agent has no turns of its own, so its start and end are used.
     const worked = id => [turns, native].map(sql => query(sql, id)[0]).find(row => row.n) ?? { seconds: 0, wall: null };
 
-    const opened = query(`SELECT created_at AS at FROM ${T}threads WHERE thread_id = ?`, data.thread)[0]?.at;
-    if (!opened || Number.isNaN(Date.parse(opened))) return null;
-    const roots = new Set([data.thread, ...data.threads]);
-    const ids = new Set(roots);
-    for (const root of roots) for (const row of query(under, root)) ids.add(row.id);
-    let seconds = 0;
-    for (const id of ids) seconds += worked(id).seconds;
-    if (!Number.isFinite(seconds)) return null;
-    const leads = new Map(data.team.filter(lead => lead.thread).map(lead => [lead.thread, worked(lead.thread).wall]));
-    return { opened, seconds, agents: ids.size - roots.size, leads };
+    // Reports are optional and independent of the timing queries.
+    const roots = mainThreads(data);
+    const reports = new Map();
+    try {
+      const wanted = GROUPS.flatMap(group => data[group] ?? [])
+        .flatMap(task => [...taskLeads(data, task).map(item => item[1]), lastReview(task)?.[1]]);
+      const child = `SELECT 1 FROM ${T}threads WHERE thread_id = ? AND CASE WHEN json_valid(payload_json) THEN
+        json_extract(payload_json, '$.lineage.relationshipToParent') = 'subagent'
+        OR json_type(payload_json, '$.delegatedFrom') = 'object' END`;
+      const latestRun = `SELECT status FROM ${T}runs WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 1`;
+      const pending = ['queued', 'preparing', 'starting', 'running', 'waiting'];
+      const active = `SELECT 1 FROM ${T}subagents WHERE child_thread_id = ? AND status IN (${pending.map(status => `'${status}'`).join(', ')}) LIMIT 1`;
+      // Some providers omit phase. For those, use the last settled answer of a completed run.
+      const message = `SELECT m.created_at AS at,
+          substr(json_extract(m.payload_json, '$.text'), 1, ${REPORT_LIMIT + 1}) AS text
+        FROM ${T}runs r JOIN ${T}messages m ON m.message_id = (
+          SELECT candidate.message_id FROM ${T}messages candidate
+          WHERE candidate.thread_id = r.thread_id AND candidate.run_id = r.run_id AND candidate.role = 'assistant'
+            AND candidate.streaming = 0
+            AND CASE WHEN json_valid(candidate.payload_json) THEN
+              json_type(candidate.payload_json, '$.text') = 'text'
+              AND trim(json_extract(candidate.payload_json, '$.text'),
+                char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)) <> '' END
+            AND EXISTS (
+              SELECT 1 FROM ${T}turn_items item
+              WHERE item.thread_id = candidate.thread_id AND item.run_id = candidate.run_id
+                AND item.type = 'assistant_message' AND item.status = 'completed'
+                AND json_valid(item.payload_json)
+                AND json_extract(item.payload_json, '$.messageId') = candidate.message_id
+                AND (json_extract(item.payload_json, '$.phase') IS NULL
+                  OR json_extract(item.payload_json, '$.phase') = 'final_answer')
+            )
+          ORDER BY candidate.created_at DESC, candidate.message_id DESC LIMIT 1
+        )
+        WHERE r.thread_id = ? AND r.status = 'completed'
+        ORDER BY r.ordinal DESC LIMIT 1`;
+      const nativeReport = `SELECT completed_at AS at, CASE WHEN json_valid(payload_json)
+          THEN substr(json_extract(payload_json, '$.result'), 1, ${REPORT_LIMIT + 1}) END AS text
+        FROM ${T}subagents WHERE child_thread_id = ? AND origin = 'provider_native'
+          AND status = 'completed' AND completed_at IS NOT NULL
+        ORDER BY completed_at DESC LIMIT 1`;
+      for (const id of new Set(wanted.filter(id => id && !roots.has(id)))) {
+        try {
+          if (!query(child, id).length || query(active, id).length) continue;
+          const run = query(latestRun, id)[0];
+          if (pending.includes(run?.status)) continue;
+          const last = (run && query(message, id)[0]) ?? query(nativeReport, id)[0];
+          if (typeof last?.text === 'string' && last.text.trim()) reports.set(id, last);
+        } catch { /* An unavailable report leaves the task readable. */ }
+      }
+    } catch { /* An unavailable report leaves the task readable. */ }
+
+    try {
+      const opened = query(`SELECT created_at AS at FROM ${T}threads WHERE thread_id = ?`, data.thread)[0]?.at;
+      if (!opened || Number.isNaN(Date.parse(opened))) return reports.size ? { reports } : null;
+      const ids = new Set(roots);
+      for (const root of roots) for (const row of query(under, root)) ids.add(row.id);
+      let seconds = 0;
+      for (const id of ids) seconds += worked(id).seconds;
+      if (!Number.isFinite(seconds)) return reports.size ? { reports } : null;
+      const leads = new Map(data.team.filter(lead => lead.thread).map(lead => [lead.thread, worked(lead.thread).wall]));
+      return { opened, seconds, agents: ids.size - roots.size, leads, reports };
+    } catch {
+      return reports.size ? { reports } : null;
+    }
   } catch {
     return null;
   } finally {
@@ -331,43 +433,72 @@ export function duration(seconds, parts = 3) {
 }
 
 const CSS = `
-:root{--ok:var(--success,#22c55e);--run:var(--info,#3b82f6);--wait:var(--warning,#f59e0b);--mut:var(--muted-foreground,#888)}
+:root{--ok:var(--success,#22c55e);--run:var(--info,#3b82f6);--wait:var(--warning,#f59e0b);--mut:var(--muted-foreground,#888);--line:color-mix(in srgb,var(--foreground) 14%,transparent);--soft:color-mix(in srgb,var(--foreground) 5%,transparent);--hover:color-mix(in srgb,var(--foreground) 8%,transparent)}
 *{box-sizing:border-box}body{margin:0;font:12.5px/18px var(--font-sans);color:var(--foreground)}
 h1{margin:0;padding:0 8px;font-size:20px;line-height:26px;font-weight:600;letter-spacing:-.01em;text-wrap:balance}
 .stats{display:grid;grid-template-columns:repeat(var(--n,5),auto);justify-content:space-between;gap:10px 20px;padding:12px 8px 12px}.stats div{display:flex;flex-direction:column;gap:1px}.stats span{color:var(--mut);font-size:11.5px;line-height:16px}.stats b{font-size:15px;line-height:20px;font-weight:600;font-variant-numeric:tabular-nums}.stats .you{color:var(--wait)}
-.bar{height:3px;border-radius:2px;background:var(--secondary);margin:0 8px 10px;overflow:hidden}.bar i{display:block;height:100%;background:var(--ok)}
-.g{display:grid;grid-template-columns:18px minmax(0,1fr) 72px 120px 100px 104px 36px;column-gap:10px;align-items:center;padding:0 8px;height:32px}
+.bar{height:3px;border-radius:2px;background:var(--hover);margin:0 8px 10px;overflow:hidden}.bar i{display:block;height:100%;background:var(--ok)}
+.g{display:grid;grid-template-columns:18px minmax(0,1fr) 164px 96px 104px 36px;column-gap:10px;align-items:center;padding:7px 8px}
 .g>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cols{height:26px;color:var(--mut);font-size:11.5px;border-bottom:1px solid var(--border)}
-.grp{padding:12px 8px 5px;font-weight:600;border-bottom:1px solid var(--border)}.grp span{font-weight:400;color:var(--mut);margin-left:6px}
-details{border-bottom:1px solid var(--border)}summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:none}
-summary:hover,details[open]>summary{background:var(--secondary)}summary:focus-visible,a:focus-visible{outline:2px solid var(--ring,var(--run));outline-offset:-2px}
+.cols{padding-block:4px;color:var(--mut);font-size:11.5px}
+.sec{margin-top:6px}.sec>summary,.sh{display:flex;align-items:center;gap:8px;height:34px;padding:0 8px;border-radius:6px;background:var(--soft);font-weight:600}.sec>summary:hover{background:var(--hover)}.sec>summary span,.sh span{font-weight:400;color:var(--mut);font-variant-numeric:tabular-nums}.sec>summary::after{content:"Show";margin-left:auto;font-weight:400;color:var(--mut)}.sec[open]>summary::after{content:"Hide"}.sec[open],.sec.you{padding-bottom:6px}.sec .g,.sec .tr:first-of-type{margin-top:2px}
+.sec.you>.sh b{color:var(--wait)}
+.tk{display:flex;align-items:center;gap:7px;min-width:0}.tk>span:first-child{overflow:hidden;text-overflow:ellipsis}.tag{flex:none;font-size:10px;line-height:14px;font-weight:600;letter-spacing:.03em;padding:0 5px;background:var(--hover);border-radius:4px;color:var(--mut)}.tag.x{color:var(--run)}.sub{flex:none;font-size:11.5px;font-weight:400;color:var(--mut)}
+summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:none}
+.t>summary{border-radius:6px}.t>summary:hover,.t[open]>summary{background:var(--hover)}summary:focus-visible,a:focus-visible{outline:2px solid var(--ring,var(--run));outline-offset:-2px}
 .id{color:var(--mut);font-variant-numeric:tabular-nums}.tk{font-weight:500}.n{text-align:right;font-variant-numeric:tabular-nums}
-.ok{color:var(--ok)}.s.you{color:var(--wait);font-weight:600}.s.run{color:var(--run)}.c{font-size:12px}.br.main{color:var(--ok)}.br.feat{color:var(--run)}
+.ok{color:var(--ok)}.c{font-size:12px}.br.main{color:var(--ok)}.br.feat{color:var(--run)}
 .panel{padding:12px 8px 14px 36px}
 dl{display:grid;grid-template-columns:52px minmax(0,1fr);gap:5px 12px;margin:0;max-width:600px}dt{color:var(--mut)}dd{margin:0}
-.left{margin-top:12px}.ar{width:10px;height:10px;margin-left:5px;opacity:.6}.here{color:var(--mut)}.btns{align-items:center;display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 0}
-.stands{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));margin-top:12px;border:1px solid var(--border);border-radius:8px;overflow:hidden}
-.st{padding:8px 10px;display:flex;flex-direction:column;gap:1px;min-width:0}.st+.st{border-left:1px solid var(--border)}
-.sn,.sd{color:var(--mut);font-size:11.5px;line-height:16px}.st b{font-weight:600}.st.ok b{color:var(--ok)}.st.part b{color:var(--wait)}.st.na b{color:var(--mut);font-weight:400}
-.rv{margin-top:12px;border:1px solid var(--border);border-radius:8px;overflow:hidden}.rv summary{display:flex;gap:8px;align-items:center;height:32px;padding:0 10px}.rv summary b{font-weight:600}.rv summary span{color:var(--mut)}.rv summary::after{content:"Show";margin-left:auto;color:var(--mut)}.rv[open] summary::after{content:"Hide"}.rv p{margin:0;padding:8px 10px;max-width:620px}
-.btn{color:inherit;text-decoration:none;border:1px solid var(--border);border-radius:6px;padding:3px 10px;font-weight:500}.btn.se{background:var(--secondary);border-color:transparent}.btn:hover{border-color:var(--mut)}
-.rounds{border-top:1px solid var(--border)}
-.r{display:grid;grid-template-columns:40px minmax(0,1fr) 74px 74px 36px;column-gap:12px;align-items:baseline;padding:5px 10px}.r+.r{border-top:1px solid var(--border)}
-.rh{color:var(--mut);font-size:11.5px}.rg{padding:7px 10px 5px;font-weight:600;background:var(--secondary)}.rg+.r{border-top:0}
+.ar{width:10px;height:10px;margin-left:5px;opacity:.6}.here{color:var(--mut)}.btns{align-items:center;display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 0}
+.br{display:flex;gap:6px;align-items:baseline}.br>span:first-child{overflow:hidden;text-overflow:ellipsis}.at{flex:none;font-size:11px;color:var(--mut)}
+.todo{display:flex;gap:10px;padding:7px 10px;border-radius:6px;background:var(--hover);margin-bottom:10px;max-width:none}.todo>span,dd{overflow-wrap:anywhere}.todo b{flex:none;font-weight:600}.g>.todo{grid-column:2/-1;margin:7px 0 3px;white-space:normal;background:color-mix(in srgb,var(--wait) 13%,transparent)}.g>.todo b{color:var(--wait)}
+.rv{margin-top:12px;background:var(--soft);border-radius:8px}.rv summary{display:flex;gap:8px;align-items:center;height:32px;padding:0 10px}.rv summary b{font-weight:600}.rv summary span{color:var(--mut)}.rv summary::after{content:"Show";margin-left:auto;color:var(--mut)}.rv[open] summary::after{content:"Hide"}.rv p{margin:0;padding:8px 10px;max-width:620px}
+.btn{color:inherit;text-decoration:none;border:1px solid var(--line);border-radius:6px;padding:3px 10px;font-weight:500}.btn.se{background:var(--hover);border-color:transparent}.btn:hover{border-color:var(--mut)}
+.rounds{padding-bottom:6px}
+.md{padding:2px 10px 10px;max-width:640px;overflow-wrap:anywhere}.md p{margin:0 0 8px;padding:0}.md ul,.md ol{margin:0 0 8px;padding-left:20px}.md li{margin:2px 0}.md code,.md pre{font:11.5px/17px var(--font-mono,monospace)}.md code{background:var(--hover);border-radius:4px;padding:1px 4px}.md pre{margin:0 0 8px;padding:8px 10px;background:var(--hover);border-radius:6px;overflow-x:auto}.md .lk{white-space:normal}
+.r{display:grid;grid-template-columns:40px minmax(0,1fr) 74px 74px 36px;column-gap:12px;align-items:baseline;padding:5px 10px}
+.rh{color:var(--mut);font-size:11.5px}.rg{padding:7px 10px 5px;font-weight:600}
 .lk{color:inherit;text-decoration:underline;text-decoration-color:var(--mut);text-underline-offset:3px;text-decoration-thickness:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lk:hover{text-decoration-color:currentColor}
-.team{margin-top:16px;border-top:1px solid var(--border)}.team summary{display:flex;align-items:center;gap:8px;height:32px;padding:0 8px;font-weight:600}.team summary span{font-weight:400;color:var(--mut)}.team summary::after{content:"Show";margin-left:auto;font-weight:400;color:var(--mut)}.team[open] summary::after{content:"Hide"}
 .tr{display:grid;grid-template-columns:26px minmax(0,1fr) 90px 70px 70px;column-gap:10px;padding:5px 8px}.tr .lk{justify-self:start;max-width:100%}
-.last{padding:10px 8px 0;color:var(--mut)}.last b{color:var(--foreground);font-weight:600}
-@media(max-width:600px){.g{grid-template-columns:16px minmax(0,1fr) 72px 84px 36px;column-gap:8px;height:auto;min-height:34px;padding-block:7px}.cols{min-height:0;padding-block:3px}.g>:nth-child(5),.g>:nth-child(6){display:none}.g .tk{white-space:normal}.stats{grid-template-columns:repeat(3,1fr)}
-.panel{padding-left:8px}.stands{grid-template-columns:1fr}.st{display:grid;grid-template-columns:92px 84px minmax(0,1fr);gap:8px;padding:5px 10px;align-items:baseline}.st+.st{border-left:0;border-top:1px solid var(--border)}.rh{display:none}.r{grid-template-columns:14px 1fr auto auto;row-gap:2px}.r .fd{grid-column:2/4}.r .n{grid-column:4;grid-row:1}.r .lk{grid-row:2;justify-self:start}.r .lk:nth-child(3){grid-column:2}.r .lk:nth-child(4){grid-column:3/5;justify-self:end}.r .pn{grid-row:2}.r .pn:nth-child(3){grid-column:2}.r .pn:nth-child(4){grid-column:3/5;justify-self:end}.tr{grid-template-columns:26px minmax(0,1fr) 76px 58px 56px;column-gap:8px}}
+@media(max-width:600px){.g{grid-template-columns:16px minmax(0,1fr) 104px 36px;column-gap:8px}.g>:nth-child(4),.g>:nth-child(5){display:none}.g .tk{white-space:normal}.stats{grid-template-columns:repeat(3,1fr)}
+.panel{padding-left:8px}.rh{display:none}.r{grid-template-columns:14px 1fr auto auto;row-gap:2px}.r .fd{grid-column:2/4}.r .n{grid-column:4;grid-row:1}.r .lk{grid-row:2;justify-self:start}.r .lk:nth-child(3){grid-column:2}.r .lk:nth-child(4){grid-column:3/5;justify-self:end}.r .pn{grid-row:2}.r .pn:nth-child(3){grid-column:2}.r .pn:nth-child(4){grid-column:3/5;justify-self:end}.tr{grid-template-columns:26px minmax(0,1fr) 76px 58px 56px;column-gap:8px}}
 `;
 // T3 supplies these inside the app; a standalone page needs its own.
+const FOLD_CSS = `
+[hidden]{display:none!important}#old{display:flex;justify-content:space-between;width:100%;padding:6px 8px;border:0;border-radius:6px;background:var(--soft);color:var(--mut);font:inherit;cursor:pointer}#old:hover{background:var(--hover)}
+`;
 const PAGE_CSS = `:root{--background:#fff;--foreground:#18181b;--muted-foreground:#71717a;--secondary:#f4f4f5;--border:#e4e4e7;--success:#16a34a;--warning:#b45309;--info:#2563eb;--font-sans:system-ui,sans-serif;color-scheme:light}
 @media(prefers-color-scheme:dark){:root{--background:#111113;--foreground:#ececee;--muted-foreground:#9a9aa1;--secondary:#232327;--border:#2f2f35;--success:#34d399;--warning:#fbbf24;--info:#60a5fa;color-scheme:dark}}
 html{background:var(--background)}body{max-width:760px;margin:0 auto;padding:16px}
 `;
 const CLOCK = `(()=>{const a=document.getElementById('age'),t=Date.parse(a.dataset.t),D=${duration};setInterval(()=>{a.textContent=D((Date.now()-t)/1000)},1000)})()`;
+// Cards share their draw time with sibling frames. A newer card replies to older arrivals.
+const FOLD = `((thread,at)=>{
+  if(parent===window)return;
+  const card=document.getElementById('card'),old=document.getElementById('old');
+  const mine={orchestrateCard:thread,at};
+  function show(visible){
+    card.hidden=!visible;
+    old.lastElementChild.textContent=visible?'Hide':'Show';
+    old.setAttribute('aria-expanded',String(visible));
+  }
+  old.onclick=()=>show(card.hidden);
+  function siblings(){
+    return Array.from({length:parent.length},(_,index)=>parent[index]).filter(frame=>frame!==window);
+  }
+  addEventListener('message',({data,source})=>{
+    if(!data||data.orchestrateCard!==thread||!Number.isSafeInteger(data.at)||data.at<0
+      ||Object.keys(data).length!==2||!Object.hasOwn(data,'orchestrateCard')||!Object.hasOwn(data,'at')
+      ||!siblings().includes(source))return;
+    if(data.at<at)source.postMessage(mine,'*');
+    if(data.at>at&&old.hidden){
+      show(false);
+      old.hidden=false;
+    }
+  });
+  for(const frame of siblings())frame.postMessage(mine,'*');
+})`;
 const ARROW = '<svg class="ar" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 7l4-4M3.6 3H7v3.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>';
 
 function link(label, href, style, tail = '') {
@@ -375,8 +506,72 @@ function link(label, href, style, tail = '') {
   return safe ? `<a class="${style}" href="${e(safe)}" target="_blank" rel="noopener">${e(label)}${tail}</a>` : null;
 }
 
+// Match tokens in raw text and escape their contents exactly once.
+export function markdown(source) {
+  const tokens = /`([^`]+)`|\*\*([^*]+)\*\*|\[([^\[\]]+)\]\(([^()\s]+)\)/g;
+  const inline = value => {
+    const parts = [];
+    let end = 0;
+    for (const match of value.matchAll(tokens)) {
+      const [token, code, bold, label, href] = match;
+      parts.push(e(value.slice(end, match.index)),
+        code !== undefined ? `<code>${e(code)}</code>`
+          : bold !== undefined ? `<b>${e(bold)}</b>` : link(label, href, 'lk') ?? e(label));
+      end = match.index + token.length;
+    }
+    return parts.join('') + e(value.slice(end));
+  };
+  const clipped = source.length > REPORT_LIMIT;
+  const lines = source.slice(0, REPORT_LIMIT).split(/\r?\n/);
+  const out = [];
+  let list = null;
+  let fence = null;
+  let code = [];
+  const pendingJson = [];
+  const flushJson = () => out.push(...pendingJson.splice(0));
+  const closeList = () => { if (list) out.push(`</${list}>`); list = null; };
+  const closeFence = () => {
+    const block = `<pre>${e(code.join('\n').trimEnd())}</pre>`;
+    if (fence === 'json') pendingJson.push(block);
+    else out.push(block);
+    fence = null;
+    code = [];
+  };
+  for (const line of lines) {
+    const marker = line.match(/^ {0,3}```[ \t]*(\w*)[ \t]*$/);
+    if (fence !== null) {
+      if (marker && !marker[1]) closeFence();
+      else code.push(line);
+      continue;
+    }
+    if (marker) {
+      closeList();
+      fence = marker[1].toLowerCase();
+      if (fence !== 'json') flushJson();
+      continue;
+    }
+    if (line.trim()) flushJson();
+    const item = line.match(/^\s*(?:([-*])|\d+[.)])\s+(.*)/);
+    if (item) {
+      const kind = item[1] ? 'ul' : 'ol';
+      if (list !== kind) { closeList(); out.push(`<${kind}>`); list = kind; }
+      out.push(`<li>${inline(item[2])}</li>`);
+    } else {
+      closeList();
+      const title = line.match(/^#{1,6}\s+(.*)/);
+      if (title) out.push(`<p><b>${inline(title[1])}</b></p>`);
+      else if (line.trim()) out.push(`<p>${inline(line)}</p>`);
+    }
+  }
+  closeList();
+  if (fence !== null) closeFence();
+  if (clipped) out.push('<p><em>Report shortened.</em></p>');
+  return out.join('');
+}
+
 export function render(data, { env = null, times = null, standalone = false, open = [], now = new Date() } = {}) {
   const here = data.thread;
+  const roots = mainThreads(data);
   // A session in this very thread, or one with no known address, is plain text.
   const sessionLink = ([label, id]) => (id !== here && link(label, threadUrl(env, id), 'lk')) || `<span class="pn">${e(label)}</span>`;
   const sessionButton = ([label, id]) => (id === here ? '<span class="here">Built in this thread</span>'
@@ -384,30 +579,34 @@ export function render(data, { env = null, times = null, standalone = false, ope
   const facts = rows => rows.filter(([, value]) => value).map(([name, value]) => `<dt>${name}</dt><dd>${e(value)}</dd>`).join('');
   const isOpen = id => (open.includes('all') || open.includes(id) ? ' open' : '');
 
-  const steps = task => Object.entries(STEPS).map(([key, name]) => {
-    const [state, note, href] = task.steps?.[key] ?? ['No', ''];
-    const style = { Yes: 'ok', Merged: 'ok', No: 'no', Partly: 'part', 'Old version': 'part' }[state] ?? 'na';
-    return `<div class="st ${style}"><span class="sn">${name}</span><b>${e(state)}</b><span class="sd">${(href && link(note || 'Open', href, 'lk')) || e(note)}</span></div>`;
-  }).join('');
-
   const reviews = task => {
     const scored = (task.rounds ?? []).filter(item => !item.group);
     if (!scored.length) return '';
     const rows = task.rounds.map(item => (item.group ? `<div class="rg">${e(item.group)}</div>`
       : `<div class="r"><span class="id">${e(item.round)}</span><span class="fd">${e(item.found)}</span>${sessionLink(item.built)}${sessionLink(item.reviewed)}<span class="n${parseFloat(item.score) >= 9 ? ' ok' : ''}">${e(item.score)}</span></div>`)).join('');
-    return `<details class="rv"${isOpen(task.id)}><summary><b>Reviews</b><span>${scored.length} round${scored.length > 1 ? 's' : ''}, last score ${e(scored.at(-1).score)}</span></summary>${task.how ? `<p>${e(task.how)}</p>` : ''}<div class="rounds"><div class="r rh"><span>Round</span><span>What the review found</span><span>Built by</span><span>Reviewed by</span><span class="n">Score</span></div>${rows}</div></details>`;
+    return `<details class="rv"><summary><b>Reviews</b><span>${scored.length} round${scored.length > 1 ? 's' : ''}, last score ${e(scored.at(-1).score)}</span></summary>${task.how ? `<p>${e(task.how)}</p>` : ''}<div class="rounds"><div class="r rh"><span>Round</span><span>What the review found</span><span>Built by</span><span>Reviewed by</span><span class="n">Score</span></div>${rows}</div></details>`;
   };
 
-  const row = task => {
-    const style = { Done: 'ok', 'Needs you': 'you', Working: 'run', 'In review': 'run' }[task.status] ?? '';
+  // The newest report of the task's leads, or of its last reviewer when this thread did the work.
+  const report = task => {
+    const from = (list, who) => list.map(([name, id]) => ({ who: who ?? name, id, ...times?.reports?.get(id) }))
+      .filter(item => item.text && !roots.has(item.id)).sort((a, b) => b.at.localeCompare(a.at))[0];
+    const last = lastReview(task);
+    const found = from(taskLeads(data, task)) ?? (last && from([last], 'Reviewer'));
+    return found ? `<details class="rv"><summary><b>Report</b><span>${e(found.who)}</span></summary><div class="md">${markdown(found.text)}</div></details>` : '';
+  };
+
+  const todo = (task, label) => (task.left ? `<span class="todo"><b>${label}</b><span>${e(task.left)}</span></span>` : '');
+  const row = (task, title) => {
+    const tag = data.extra.includes(task) ? 'extra' : 'asked';
     const branch = task.branch ?? '–';
     const branchStyle = branch === 'main' ? 'main' : branch.includes('/') ? 'feat' : '';
     const buttons = (task.sessions ?? []).map(sessionButton).join('')
       + (task.links ?? []).map(([label, href]) => link(label, href, 'btn', ARROW) ?? e(label)).join('');
     const about = facts([['Asked', task.asked], ['Why', task.why], ['Result', task.result],
       ['How', !task.rounds?.some(item => !item.group) && task.how]]);
-    return `<details class="t"${isOpen(task.id)}><summary class="g"><span class="id">${e(task.id)}</span><span class="tk">${e(task.task)}</span><span class="s ${style}">${e(task.status)}</span><span class="c br ${branchStyle}">${e(branch)}</span><span class="c">${e(task.built ?? '–')}</span><span class="c">${e(task.reviewed ?? '–')}</span><span class="n">${e(task.score ?? '–')}</span></summary>`
-      + `<div class="panel"><dl>${about}</dl><div class="stands">${steps(task)}</div>${task.left ? `<dl class="left">${facts([['Left', task.left]])}</dl>` : ''}${buttons && `<div class="btns">${buttons}</div>`}${reviews(task)}</div></details>`;
+    return `<details class="t"${isOpen(task.id)}><summary class="g"><span class="id">${e(task.id)}</span><span class="tk"><span>${e(task.task)}</span><span class="tag${tag === 'extra' ? ' x' : ''}">${TAGS[tag]}</span>${task.status === title ? '' : `<span class="sub">${e(task.status)}</span>`}</span><span class="c br ${branchStyle}"><span>${e(branch)}</span>${task.at ? `<span class="at">${e(task.at)}</span>` : ''}</span><span class="c">${e(task.built ?? '–')}</span><span class="c">${e(task.reviewed ?? '–')}</span><span class="n">${e(task.score ?? '–')}</span>${title === 'Needs you' ? todo(task, 'For you') : ''}</summary>`
+      + `<div class="panel">${title === 'Needs you' ? '' : todo(task, 'Left to do')}<dl>${about}</dl>${buttons && `<div class="btns">${buttons}</div>`}${report(task)}${reviews(task)}</div></details>`;
   };
 
   const all = [...data.asked, ...data.extra];
@@ -417,27 +616,39 @@ export function render(data, { env = null, times = null, standalone = false, ope
   const opened = new Date(times?.opened ?? data.opened);
   const stats = [
     ['Open for', `<b id="age" data-t="${opened.toISOString()}">${duration((now - opened) / 1000)}</b>`],
-    ...(times ? [['Total agent time', `<b>${duration(times.seconds)}</b>`], ['Agents used', `<b>${times.agents}</b>`]] : []),
+    ...(times?.opened ? [['Total agent time', `<b>${duration(times.seconds)}</b>`], ['Agents used', `<b>${times.agents}</b>`]] : []),
     ['Done', `<b>${done} of ${counted.length}</b>`],
     ['Needs you', `<b class="${you ? 'you' : ''}">${you}</b>`],
   ];
   const team = data.team.map(lead => {
-    const wall = times?.leads.get(lead.thread);
+    const wall = times?.leads?.get(lead.thread);
     const time = wall == null ? '–' : wall < 60 ? 'under 1m' : duration(wall - (wall % 60), 2);
     return `<div class="tr"><span class="id">${e(lead.task)}</span>${sessionLink([lead.name, lead.thread])}<span>${e(lead.model ?? '–')}</span><span>${e(lead.status ?? '–')}</span><span class="n">${time}</span></div>`;
   }).join('');
-  const group = (title, tasks, note = '') => (tasks.length ? `<div class="grp">${title}${note}</div>${tasks.map(row).join('')}\n` : '');
+  const sections = SECTIONS.map(([title, statuses]) => {
+    const tasks = all.filter(task => statuses.includes(task.status));
+    const you = title === 'Needs you';
+    if (!tasks.length) {
+      return title === 'Others' ? '' : `<div class="sec"><div class="sh"><b>${title}</b><span>${you ? 'Nothing right now' : 0}</span></div></div>\n`;
+    }
+    const rows = tasks.map(task => row(task, title)).join('');
+    if (you) return `<div class="sec you"><div class="sh"><b>${title}</b><span>${tasks.length}</span></div>${rows}</div>\n`;
+    return `<details class="sec"${tasks.some(task => isOpen(task.id)) ? ' open' : ''}><summary><b>${title}</b><span>${tasks.length}</span></summary>${rows}</details>\n`;
+  }).join('');
 
-  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${e(data.project)}</title><style>${CSS}${standalone ? PAGE_CSS : ''}</style></head><body>
-<h1>${e(data.project)}</h1>
-<div class="stats"${times ? '' : ' style="--n:3"'}>${stats.map(([name, value]) => `<div><span>${name}</span>${value}</div>`).join('')}</div><div class="bar"><i style="width:${counted.length ? (100 * done) / counted.length : 0}%"></i></div>
-<div class="g cols"><span>#</span><span>Task</span><span>Status</span><span>Branch</span><span>Built by</span><span>Reviewed by</span><span class="n">Score</span></div>
-${group('You asked for', data.asked)}${group('Extra', data.extra, '<span>not something you asked for</span>')}${team && `<details class="team"><summary>Team <span>${data.team.length} lead${data.team.length > 1 ? 's' : ''}</span></summary>${team}</details>\n`}${data.latest ? `<div class="last"><b>Latest:</b> ${e(data.latest)}</div>` : ''}<script>${CLOCK}</script></body></html>
+  const foldButton = standalone ? '' : '<button id="old" type="button" aria-controls="card" aria-expanded="false" hidden><span>Older dashboard, replaced by a newer one below</span><span>Show</span></button><div id="card">';
+  const foldScript = standalone ? '' : `;${FOLD}(${JSON.stringify(data.thread).replace(/</g, '\\u003c')},${now.getTime()})`;
+  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${e(data.project)}</title><style>${CSS}${standalone ? PAGE_CSS : FOLD_CSS}</style></head><body>
+${foldButton}<h1>${e(data.project)}</h1>
+<div class="stats"${times?.opened ? '' : ' style="--n:3"'}>${stats.map(([name, value]) => `<div><span>${name}</span>${value}</div>`).join('')}</div><div class="bar"><i style="width:${counted.length ? (100 * done) / counted.length : 0}%"></i></div>
+<div class="g cols"><span>#</span><span>Task</span><span>Branch</span><span>Built by</span><span>Reviewed by</span><span class="n">Score</span></div>
+${sections}${team && `<details class="sec"><summary><b>Team</b><span>${data.team.length} lead${data.team.length > 1 ? 's' : ''}</span></summary>${team}</details>\n`}${standalone ? '' : '</div>'}<script>${CLOCK}${foldScript}</script></body></html>
 `;
   // Closed height at the 728px desktop width. T3 grows the card when a row is opened.
-  const height = 16 + 26 * Math.ceil(data.project.length / 60) + 61 + 13 + 26
-    + GROUPS.filter(name => data[name].length).length * 36 + all.length * 33
-    + (team ? 50 : 0) + (data.latest ? 10 + 18 * Math.ceil((data.latest.length + 8) / 105) : 0);
+  const height = (standalone ? 32 : 0) + 26 * Math.ceil(data.project.length / 60) + 61 + 13 + 26
+    + 3 * 40 + (all.some(task => SECTIONS[2][1].includes(task.status)) ? 40 : 0) + (you ? 6 + all.filter(task => task.status === 'Needs you')
+      .reduce((sum, task) => sum + 34 + (task.left ? 24 + 18 * Math.ceil(task.left.length / 95) : 0), 0) : 6)
+    + (team ? 40 : 0);
   return { html, height: Math.min(2000, Math.max(80, height)) };
 }
 

@@ -99,8 +99,8 @@ adding context, raising effort to high, or assigning a new task lead where
 nested spawns are supported.
 
 Report each task's outcome, final score if reviewed, rounds run, provider
-blocks, and any action that needs the user. With Add-on C, the card and its
-reply format cover this; add only the provider blocks.
+blocks, and any action that needs the user. With Add-on C, use its four-part
+reply and mention any provider blocks or material gaps in the TLDR.
 
 ## Add-on A: usage routing
 
@@ -166,17 +166,19 @@ commands, the data shape and the no-T3 fallback.
 - **Never delete, rename or renumber a task unless the user explicitly asks.**
   Only state and details change.
 - **Redraw** with `html_render` at most once per turn, near its end, when a
-  task's state changed: work started, a lead finished, a PR or CI event, a user
-  decision. No schedule and no polling. After compaction or a restart, read the
-  task file first.
+  change is visible to the user. Draw when a task moves section, a new “For
+  you” item appears, or a PR opens or merges. Internal events such as a lead
+  restarting only need a task-file update. No schedule and no polling. After
+  compaction or a restart, read the task file first.
 - Do what you notice was missed; do not show it as missed. Work the user did
   not ask for goes under Extra with a reason.
 - Watch each open PR with `watch_pull_request` until it is merged or closed.
   Stop tracking only when every task is done or dropped and its work is merged
   or meant to stay local.
-- **Reply under the card:** what changed, short; "Open in T3" links only for
-  sessions that are running or need the user; "Needs you" as a numbered list,
-  one plain sentence per question with its background and task number; then your
-  recommendation and the next step. Leave out empty parts and never repeat the
-  card. The user answers by number. Pass each decision on in a new brief, never
-  through a `childThreadId`.
+- **Every L0 reply in the run:** use exactly four parts in order, **TLDR**,
+  **Needs you**, **My recommendation**, **Next steps**, unless the user asks
+  for more. Put failures, material gaps, and any links worth opening in the
+  TLDR. Use the T3-returned Markdown link for those threads. Give each decision
+  one numbered sentence starting with the task number and name, or say
+  “Nothing right now.” The user answers by number. Pass the decision on in
+  a new brief.

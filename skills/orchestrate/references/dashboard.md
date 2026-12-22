@@ -37,23 +37,20 @@ skill directory for `<skill-dir>`. Then run the commands below.
 ## Update format
 
 Send only what changed. An item with an `id` is updated, and one without is
-added. `null` clears a detail. `steps` merge one by one. `rounds`,
+added. `null` clears a detail. `rounds`,
 `sessions` and `links` are replaced as a whole, so send the full list.
 
 ```json
 {
-  "latest": "The limiter is merged. The docs are in review.",
   "asked": [
     { "id": "1", "status": "Done", "branch": "main", "built": "Opus 5.6", "reviewed": "Sol 6.2", "score": "9/10",
       "result": "Too many requests now get a clear error.",
       "how": "The first version let some requests through, so it was reworked once.",
-      "steps": { "local": ["Yes", "Tests pass"], "feature": ["Merged", "feat/limiter"],
-        "pr": ["Merged", "PR #12", "https://github.com/acme/api/pull/12"], "main": ["Yes", "Checks pass"], "use": ["No", "Not deployed"] },
       "sessions": [["Lead", "<thread id>"]],
       "links": [["PR #12", "https://github.com/acme/api/pull/12"]],
       "rounds": [{ "round": 1, "found": "Two requests at once could pass the limit.",
         "built": ["Opus 5.6", "<thread id>"], "reviewed": ["Sol 6.2", "<thread id>"], "score": "7/10" }] },
-    { "task": "Write the docs", "asked": "A page that explains the limits.", "status": "Working" }
+    { "task": "Write the docs", "asked": "A page that explains the limits.", "status": "Working", "branch": "docs/limits", "at": "Local" }
   ],
   "extra": [{ "task": "Fix a flaky test", "why": "It blocked the checks for task 1.", "status": "Working" }],
   "team": [{ "task": "1", "name": "Limiter", "model": "Sonnet 5.6", "status": "Done", "thread": "<thread id>" }]
@@ -63,14 +60,20 @@ added. `null` clears a detail. `steps` merge one by one. `rounds`,
 - **Task:** `task` (short name, about 25 characters; it cannot be
   changed later), `status`, `branch`, `built`, `reviewed`,
   `score`, `asked` (what the user wanted), or `why` for an extra task
-  (required), `result`, `how`, `left` (what remains), `steps`, `sessions`,
-  `links`, `rounds`.
-- **Status:** Not started, Working, In review, Needs you, Blocked, On hold
-  (the user parked it), Done, Dropped.
-- **Steps:** `local`, `feature`, `pr`, `main`, `use` (in use), each
-  `[state, note, link]`. State is Yes, Merged, No, Partly, Old version, Skipped
-  or Not needed. An open PR is Partly. A missing step shows No. Set these from
-  plain `git` and `gh` checks, not from memory.
+  (required), `result`, `how`, `left`, `at`, `sessions`, `links`, `rounds`.
+- **Status:** Needs you, Working, In review, Not started, Blocked, Dropped,
+  Done. Use Needs you when the user has to act and Working when an agent does.
+  Needs you requires `left`, a short sentence stating the user's action.
+- **Location:** set `branch` and, if useful, `at` (`Local`, `Pushed`, or
+  `PR #<number>`). Changing or clearing the branch clears its previous
+  progress. You can send fresh progress with a new branch in the same update.
+  After a merge, set the destination (`main` or `staging`) and clear `at`.
+  Use actual git and pull request checks. Work that landed in main says `main`.
+- **Older files:** loading keeps every task, converts On hold to Needs you,
+  and upgrades the location where the old file provides enough information.
+  A task waiting on the user with no action recorded asks them to confirm
+  what should happen next. Updates using `steps` or `latest` are rejected
+  with instructions.
 - **Rounds:** L1's `rounds` list, pasted as is. When a second lead or run works
   on the same task, send the old rounds (from `show`), `{ "group": "Run 2" }` as a
   heading, then the new ones: the list is replaced as a whole.
@@ -78,14 +81,33 @@ added. `null` clears a detail. `steps` merge one by one. `rounds`,
   such as `Opus 5.6`, not the exact id, which does not fit the card.
 - **Team:** one row per lead, matched by `thread`. `task` may list several ids
   (`"6, 8"`). The script fills in the time.
-- **Other:** `latest` is one line on the newest change. `threads` lists other
-  main threads whose agents worked on this project, so their time counts too.
+- **Related threads:** `threads` lists other main threads whose agents worked
+  on this project, so their time counts too.
 - Use a thread id or `null` for a session. Links must be `http(s)`. Write for
   the user: plain words, no dates, no internal terms.
 
-Times and the agent count come from T3's local records, read-only. If they
-cannot be read, the card leaves them out. "Done x of n" counts asked tasks
-without the dropped ones.
+## What the card shows
+
+Needs you is always visible. Working groups Working and In review. Others
+groups Not started, Blocked and Dropped and appears only when it has tasks.
+Working, Others, Done and Team start closed. OG marks work the user asked for
+and XTR marks extra work. “Done x of n” counts asked tasks except dropped ones.
+
+The For you line shows the required action without opening a task. In other
+sections, Left to do comes first inside the task. An open row also shows the
+request or reason, the result, links, and closed Report and Reviews controls
+when those details are available. The Report shows the newest final message
+from the task's leads, or the last reviewer's final message. Main threads and
+active runs cannot supply a report. Trailing JSON blocks stay hidden and long
+reports show a shortening note.
+
+Agent time, counts and reports use indexed, read-only queries against local T3
+records. The card still works when those records are unavailable.
+
+When cards from the same thread share a T3 view, older cards fold to one line
+with a Show / Hide button. Folding state lives in the frame. If T3 unloads the
+newer card and reloads the older one, the older card opens until it sees a newer
+card again. Standalone pages stay open.
 
 ## When to do what
 
@@ -93,11 +115,12 @@ without the dropped ones.
    add every task before the first spawn. Skip this for plain questions,
    lookups and chat. Name the project once and keep the name. Add later
    requests in the same thread to the same file.
-2. **Update.** When a task's state changes (work started, a lead finished, a PR
-   or CI event, a user decision), run `set`, then `render`, then
+2. **Update.** Run `set` to record the change. Draw a new card only when
+   something visible changes, such as a task moving section, a new “For you”
+   item, or a PR opening or merging. A restarted lead only needs a task-file
+   update. Run `render`, then
    `html_render({path: <out>, height: <height>, title: <title>})`, at most once
-   per turn and near its end. No schedule and no polling. Nothing changed
-   means no new card.
+   per turn and near its end. No schedule and no polling.
 3. **After compaction or a restart,** run `show` before anything else.
 4. **PRs.** Call `watch_pull_request` for each open PR until it is merged or
    closed.
@@ -109,29 +132,38 @@ Work the user did not ask for goes under `extra` with its reason.
 
 ## Reply under the card
 
-Leave out empty parts, and never repeat the card in prose.
+Use exactly these four parts in every L0 reply during the run, in this order,
+unless the user asks for more.
 
-1. **What changed,** short.
-2. **Open in T3:** only sessions that are running or need the user, as the
-   markdown `link` T3 returns, such as `[Limiter](t3-thread://...)`. These links
-   work in the reply and never in the card.
-3. **Needs you:** a numbered list. Each item is one plain sentence with enough
-   background to answer it, and names its task number.
-4. **Your recommendation and the next step.**
+1. **TLDR** gives what happened in one to three short sentences. Include
+   failures and anything material that still needs verification. When a
+   sub-agent is worth opening, link its name here using the exact Markdown
+   link T3 returned. Those links open in T3. Links on the card open in a browser.
+2. **Needs you** lists decisions by number. Each item is one short sentence
+   starting with the task number and name, in the style of the For you line.
+   If there are no decisions, say “Nothing right now.”
+3. **My recommendation** states what you recommend.
+4. **Next steps** states what happens next.
 
-> The limiter is merged, and the docs are in review.
+Keep change lists, how-to tables, test counts and design details in the lead's
+report. The user answers by number. Record the decision with `set` and give it
+to the agent in a new brief.
+
+> **TLDR**
 >
-> **Open in T3:** [Docs](t3-thread://...)
+> The limiter is merged and [Docs](t3-thread://example) is in review.
 >
 > **Needs you**
-> 1. Task 1: the new limit is ready but not live, and turning it on may slow
->    two large customers. Should I deploy it today?
 >
-> I recommend deploying today, because the limit can be raised in one step.
-> Next, I'll finish the docs review.
-
-The user answers by number. Record the decision with `set`, then pass it on in
-a new brief to the agent that needs it. Never message a `childThreadId`.
+> 1. Task 3, Client limits, choose one of the three proposed limits.
+>
+> **My recommendation**
+>
+> Start with the middle limit.
+>
+> **Next steps**
+>
+> Finish the docs review and record the client limit once you choose it.
 
 ## Thread ids for the Reviews table
 
@@ -148,5 +180,5 @@ a new brief to the agent that needs it. Never message a `childThreadId`.
 ## Without T3
 
 Run `D render --standalone --out <file>.html` and give the user the path once,
-or keep a small markdown table (#, task, status, score) in the reply. The rest
-stays the same, without T3 links.
+or keep a small Markdown task card above the reply. Keep the same four parts
+under it.
