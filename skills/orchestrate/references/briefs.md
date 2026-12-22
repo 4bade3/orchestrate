@@ -14,7 +14,9 @@ Files / repo: <abs paths, base commit or branch>
 Review: <rlN, default rl-1>
 Known provider blocks: <none | codex blocked until <time> | ...>
 Constraints: <out of scope, no push, no deploy, etc.>
-Return: result, final score, rounds run, provider blocks hit, remaining blockers.
+Return: result, final score, rounds run, provider blocks hit, remaining blockers, and the review rounds as JSON:
+rounds: [{"round": 1, "found": "<one plain sentence on what the review found>", "built": ["<model>", "<thread id or null>"], "reviewed": ["<model>", "<thread id or null>"], "score": "8/10"}]
+Thread ids are the childThreadId values delegate_task returned.
 ```
 
 ## L2 builder (from L1)
@@ -39,16 +41,8 @@ Earlier rounds: <findings, builder responses, open objections>
 Score the work out of 10. Rank findings Critical (goal is broken),
 Important (a real problem users or callers will hit), or Minor.
 Mark each earlier finding `resolved` or `still open: <reason>`.
-Last step, if you can: rename your own thread to `Critic round <n> · <score>/10` (t3_thread_update).
 Reply:
 SCORE: <0-10>/10
 C1 [Critical|Important|Minor] <where> <issue>. Fix: <suggestion>
+THREAD: <if delegate_task started you: `printenv T3CODE_THREAD_ID`; otherwise: none>
 ```
-
-## Dashboard (from L0, once per request, Add-on C)
-
-Launch it with the prompt in [dashboard.md](dashboard.md) (title
-`📊 <task> dashboard`, cheapest model, low effort). Fill ROOT, TASK, SINCE,
-SCRATCH, REPO and the skill path; capture SINCE before the first spawn. Send
-`tick` to it after each L1 finishes. Name critic threads "Critic round <n>"
-and retitle them with the score after each review.
