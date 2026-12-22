@@ -113,14 +113,19 @@ The host supports direct spawns only.
   [usage gate guide](skills/orchestrate/scripts/README.md) explains the input
   records, routing rule, and optional hooks.
 - **B · T3 Code delegation.** Ask the agent to enable Add-on B when your
-  host exposes T3 delegation. The agent checks the live catalog and uses T3
-  for nested or cross-provider delegation and when the native tool lacks the
-  requested model or effort, as described in the
+  host exposes T3 delegation. The agent finds the newest version of each
+  model variant in the live catalog. It uses T3 for nested or cross-provider
+  delegation and when the native tool cannot set the exact model or effort,
+  as described in the
   [skill](skills/orchestrate/SKILL.md#add-on-b-t3-code-delegation).
   Use both add-ons if you want T3 to carry out usage-based provider choices.
 
 Edit the [model table](skills/orchestrate/references/models.md) to match
-your available models. Add any models you want the skill to rule out.
+your available models. It names variants (Opus, Sonnet, Sol, Terra), and the
+agent uses the newest version of each that it can find. If a tool takes only
+aliases, the host decides the version. Name a version in your request to use
+that one, if your host can set exact versions. Add any models you want the
+skill to rule out.
 
 ## When to use it
 
