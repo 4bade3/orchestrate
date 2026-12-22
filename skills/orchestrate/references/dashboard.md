@@ -34,7 +34,8 @@ LINK = { kind: thread | branch | pr | ci | url, label, href?, state? }
 
 - With `threads` (the state file always has them), team rows come from the
   thread tree under `rootThreadId` created after `since`; `team` entries then
-  only add facts by `threadId`. Critic titles "Critic round N · S/10" give
+  only add facts by `threadId` (a fact's `status` is ignored there: the
+  thread's own status wins). Critic titles "Critic round N · S/10" give
   each lead its round, score and rounds sparkline.
 - `pipeline: { local: [...], feature: [...], ... }` is accepted as another
   way to write `where`.
@@ -48,6 +49,9 @@ LINK = { kind: thread | branch | pr | ci | url, label, href?, state? }
   `input:<threadId>`, links to the thread) and drops it once answered; it
   counts as user-pending, not as running work. A thread that is `idle` with
   no background tasks, thread wait or input pending counts as done.
+- A Main row with `unpushed: true` (from `stages`: merged into the local main
+  only) adds one Needs-you row `push-main` ("Push main"); it drops out once
+  no Main row is unpushed.
 - A v1 snapshot (`{rootThreadId, title, since, threads}`) still renders: it
   becomes a model with the team from threads.
 
@@ -88,7 +92,7 @@ All print one JSON line. `S` is the state file.
 | `merge --state S --patch patch.json` | Deep-merges facts. Lists merge by key (`id`, `threadId`, PR `url`, `where.id`); objectives, Needs you and drift fall back to the same title and get `id` = a slug of the title when none is given; `"_remove": true` deletes an item (by id, or by title); Recent is a union. `{"watched":[url]}` / `{"unwatched":[url]}` confirm PR watch calls. |
 | `render --state S --out F` | Renders; prints `{out, height, done, end, why, cadenceMs, cadenceChanged, watch, unwatch, rows}`. `watch`/`unwatch` list PR urls to (un)watch; each url stays listed every render until `merge` confirms it. Add `--standalone` for a browser page, `--open` to open every section. |
 | `render model.json --out F` | Renders a hand-written model (no state). |
-| `stages --repo DIR --branches a,b` | Read-only git/gh: per branch, Local (uncommitted, unpushed, or a new never-pushed branch whose reflog shows no commit of its own), Feature (pushed or open PR), Staging (in `staging`/`develop`/`dev`), Main (in the default branch, local or remote, so a fast-forward or `--no-ff` merge of a never-pushed branch counts; its change already in it after a squash or rebase merge; or PR merged and the remote branch gone). A branch gone locally and remotely with no merged PR gets `gone:true` and a `{id, branch, "_remove":true}` where row, so `merge` drops it (its old tip is unknown; merged work is already on main). Prints `{branches, where, prs}` ready to merge. Works without gh or a remote. |
+| `stages --repo DIR --branches a,b` | Read-only git/gh: per branch, Local (uncommitted changes in its own worktree, unpushed commits, or a never-pushed branch whose reflog shows no commit of its own still in main: one that only synced with a fast-forward or rebase, or had its commit reset away), Feature (pushed or open PR), Staging (in `staging`/`develop`/`dev`), Main (in the default branch, local or remote, so a fast-forward or `--no-ff` merge of a never-pushed branch counts, with `unpushed:true` on the row while only the local main has it; its change already in it after a squash or rebase merge; or PR merged and the remote branch gone). A branch gone locally and remotely with no merged PR gets `gone:true` and a `{id, branch, "_remove":true}` where row, so `merge` drops it (its old tip is unknown; merged work is already on main). An upstream counts as pushed only when it is the same-name remote branch, so `git worktree add -b X <path> origin/main` stays Local until it has commits. Prints `{branches, where, prs}` ready to merge. Works without gh or a remote. |
 | `snapshot.json --out F [--state S]` | v1 usage, unchanged. |
 
 ## The watcher thread

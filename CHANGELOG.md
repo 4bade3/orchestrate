@@ -28,8 +28,15 @@ and [Semantic Versioning](https://semver.org/).
   watcher at the 60-minute cadence.
 - `stages` counts squash-merged branches and merged PRs with a deleted branch as
   Main, and a new branch with no commits as Local. A never-pushed branch merged
-  locally (fast-forward or `--no-ff`) is Main, judged by its reflog and the
-  local main; a branch deleted without a merged PR leaves the board.
+  locally (fast-forward or `--no-ff`) is Main, judged by the commits its
+  reflog records as its own and the local main; a branch that only synced to
+  main (fast-forward, rebase) or had its commit reset away stays Local; a
+  branch deleted without a merged PR leaves the board.
+- `stages` checks each branch's own worktree for uncommitted changes, and a
+  worktree branch started from `origin/main` stays Local until it has commits.
+- A branch merged only into the local main shows as Main with a "Push main"
+  Needs-you row until main is pushed.
+- A watcher fact's `status` no longer overrides the thread's own status.
 - An `idle` thread with nothing pending counts as done.
 - The first ending render asks for a 5-minute tick, so the Done card is
   confirmed soon instead of after a full interval.
