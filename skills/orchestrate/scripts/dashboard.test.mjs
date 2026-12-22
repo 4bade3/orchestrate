@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { applyPatch, duration, escape, fileName, init, load, main, markdown, readTimes, render, safeUrl, threadId, threadUrl, update } from './dashboard.mjs';
 
@@ -287,6 +288,108 @@ function database(t, { index = true, messageIndex = true } = {}) {
   return path;
 }
 
+// Run the actual embedded script with queued sibling messages, as in an iframe.
+function cardFrames(data) {
+  const frames = [];
+  const queue = [];
+  const flush = () => {
+    while (queue.length) queue.shift()();
+  };
+  function mount(at, thread = data.thread, topLevel = false) {
+    const frame = {
+      card: { hidden: false },
+      old: { hidden: true, lastElementChild: { textContent: 'Show' }, setAttribute() {} },
+      links: new Map(),
+    };
+    const link = (from, to) => {
+      if (!from.links.has(to)) from.links.set(to, {
+        postMessage: data => queue.push(() => to.receive({ data, source: link(to, from) })),
+      });
+      return from.links.get(to);
+    };
+    const window = link(frame, frame);
+    const parent = new Proxy({}, {
+      get: (_, key) => key === 'length' ? frames.length : link(frame, frames[Number(key)]),
+    });
+    if (!topLevel) frames.push(frame);
+    const { html } = render({ ...data, thread }, { now: new Date(at) });
+    assert.match(html, /Older dashboard, replaced by a newer one below/);
+    runInNewContext(html.match(/<script>([\s\S]+)<\/script>/)[1], {
+      window,
+      parent: topLevel ? window : parent,
+      document: { getElementById: id => id === 'age' ? { dataset: { t: data.opened } } : frame[id] },
+      addEventListener: (_, receive) => { frame.receive = receive; },
+      setInterval() {},
+    });
+    frame.remove = () => frames.splice(frames.indexOf(frame), 1);
+    frame.send = (other, data) => link(frame, other).postMessage(data);
+    flush();
+    return frame;
+  }
+  return { mount, flush };
+}
+
+test('older cards fold in either load order and can be shown and hidden', t => {
+  const { file } = setup(t);
+  const data = load(file);
+  for (const drawTimes of [[100, 200], [200, 100]]) {
+    const { mount } = cardFrames(data);
+    const [a, b] = drawTimes.map(at => mount(at));
+    const [older, newer] = drawTimes[0] < drawTimes[1] ? [a, b] : [b, a];
+    assert.equal(newer.card.hidden, false);
+    assert.equal(newer.old.hidden, true);
+    assert.equal(older.card.hidden, true);
+    assert.equal(older.old.hidden, false);
+    older.old.onclick();
+    assert.equal(older.card.hidden, false);
+    assert.equal(older.old.lastElementChild.textContent, 'Hide');
+    mount(300);
+    assert.equal(newer.card.hidden, true);
+    assert.equal(older.card.hidden, false);
+    older.old.onclick();
+    assert.equal(older.card.hidden, true);
+    assert.equal(older.old.lastElementChild.textContent, 'Show');
+  }
+});
+
+test('lone cards stay open and ignore unrelated or malformed messages', t => {
+  const { file } = setup(t);
+  const data = load(file);
+  const { mount, flush } = cardFrames(data);
+  const card = mount(100);
+  assert.equal(card.card.hidden, false);
+  const other = mount(200, 'another-thread');
+  const standalone = mount(100, data.thread, true);
+  assert.equal(standalone.card.hidden, false);
+  assert.doesNotMatch(render(data, { standalone: true }).html, /orchestrateCard/);
+  for (const invalid of [
+    null, {}, { orchestrateCard: data.thread, at: '200' },
+    { orchestrateCard: data.thread, at: Infinity }, { orchestrateCard: data.thread, at: NaN },
+    { orchestrateCard: data.thread, at: 200, extra: true },
+    { orchestrateCard: data.thread, at: 100 },
+  ]) other.send(card, invalid);
+  standalone.send(card, { orchestrateCard: data.thread, at: 200 });
+  flush();
+  assert.equal(card.card.hidden, false);
+  assert.equal(card.old.hidden, true);
+  assert.equal(other.card.hidden, false);
+});
+
+test('a reloaded card opens while its newer sibling is absent', t => {
+  const { file } = setup(t);
+  const { mount } = cardFrames(load(file));
+  const older = mount(100);
+  const newer = mount(200);
+  assert.equal(older.card.hidden, true);
+  newer.remove();
+  assert.equal(older.card.hidden, true);
+  older.remove();
+  const reloaded = mount(100);
+  assert.equal(reloaded.card.hidden, false);
+  mount(200);
+  assert.equal(reloaded.card.hidden, true);
+});
+
 test('times add up every turn under the root threads', { skip: !sqlite }, t => {
   const path = database(t);
   const data = { thread: 'root', threads: [], team: [{ thread: 'lead' }, { name: 'no thread' }] };
@@ -342,24 +445,28 @@ test('only settled reports from indexed child runs are shown, with reviewer fall
     message('interrupted', 'commentary-only', 0, now, 'Interim partial answer', 'partial_answer');
     db.exec(`INSERT INTO ${P}subagents (child_thread_id, status) VALUES ('active', 'running')`);
     message('stream', 'stream', 1, now, 'Still streaming', 'final_answer');
+    message('new', 'new', 1, '2026-01-01T01:02:00Z', 'Still streaming', 'final_answer');
+    message('interrupted', 'interrupted', 0, now, ' \t\n ', 'final_answer');
     db.close();
     return path;
   };
   const round = { round: 1, found: 'Pass', built: ['M', null], reviewed: ['M', 'reviewer'], score: '9/10' };
   set({ threads: ['other'], asked: [
     { task: 'Leads', status: 'In review', sessions: [['Old lead', 'old'], ['Running lead', 'working']] },
-    { task: 'Reviewer fallback', sessions: [['Active lead', 'active'], ['Stream', 'stream']], rounds: [round, { group: 'Later' }] },
+    { task: 'Reviewer fallback', sessions: [['Active lead', 'active']], rounds: [round, { group: 'Later' }] },
     { task: 'Main threads', sessions: [['Here', 'root'], ['Other', 'other'], ['Unlisted main', 'stranger']] },
     { task: 'Interrupted follow-up', sessions: [['Lead', 'interrupted']] },
+    { task: 'Streaming follow-up', sessions: [['Stream', 'stream']] },
   ], team: [{ task: '1', name: 'New lead', thread: 'new' }] });
   const data = load(file);
   const times = readTimes(data, fixture(database(t)));
-  assert.deepEqual([...times.reports.keys()].sort(), ['interrupted', 'new', 'old', 'reviewer']);
+  assert.deepEqual([...times.reports.keys()].sort(), ['interrupted', 'new', 'old', 'reviewer', 'stream']);
   const { html } = render(data, { times, open: ['all'] });
   assert.match(html, /<details class="rv"><summary><b>Report<\/b><span>New lead<\/span>.*Final new/);
   assert.match(html, /<details class="rv"><summary><b>Report<\/b><span>Reviewer<\/span>.*Final reviewer/);
   assert.match(html, /<details class="rv"><summary><b>Report<\/b><span>Lead<\/span>.*Final interrupted/);
-  assert.doesNotMatch(html, /Interim|Final (?:old|working|active|stream|other|stranger)/);
+  assert.match(html, /<b>Report<\/b><span>Stream<\/span>.*Final stream/);
+  assert.doesNotMatch(html, /Interim|Still streaming|Final (?:old|working|active|other|stranger)/);
   const reportsOnly = readTimes(data, fixture(database(t, { index: false })));
   assert.ok(render(data, { times: reportsOnly }).html.includes('Final new'));
   assert.ok(!render(data, { times: reportsOnly }).html.includes('Total agent time'));

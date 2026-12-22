@@ -350,6 +350,11 @@ export function readTimes(data, dbPath) {
         FROM ${T}runs r JOIN ${T}messages m ON m.message_id = (
           SELECT candidate.message_id FROM ${T}messages candidate
           WHERE candidate.thread_id = r.thread_id AND candidate.run_id = r.run_id AND candidate.role = 'assistant'
+            AND candidate.streaming = 0
+            AND CASE WHEN json_valid(candidate.payload_json) THEN
+              json_type(candidate.payload_json, '$.text') = 'text'
+              AND trim(json_extract(candidate.payload_json, '$.text'),
+                char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)) <> '' END
             AND EXISTS (
               SELECT 1 FROM ${T}turn_items item
               WHERE item.thread_id = candidate.thread_id AND item.run_id = candidate.run_id
@@ -361,9 +366,7 @@ export function readTimes(data, dbPath) {
             )
           ORDER BY candidate.created_at DESC, candidate.message_id DESC LIMIT 1
         )
-        WHERE r.thread_id = ? AND r.status = 'completed' AND m.streaming = 0
-          AND CASE WHEN json_valid(m.payload_json)
-            THEN trim(json_extract(m.payload_json, '$.text')) <> '' END
+        WHERE r.thread_id = ? AND r.status = 'completed'
         ORDER BY r.ordinal DESC LIMIT 1`;
       const nativeReport = `SELECT completed_at AS at, CASE WHEN json_valid(payload_json)
           THEN substr(json_extract(payload_json, '$.result'), 1, ${REPORT_LIMIT + 1}) END AS text
@@ -462,11 +465,40 @@ dl{display:grid;grid-template-columns:52px minmax(0,1fr);gap:5px 12px;margin:0;m
 .panel{padding-left:8px}.rh{display:none}.r{grid-template-columns:14px 1fr auto auto;row-gap:2px}.r .fd{grid-column:2/4}.r .n{grid-column:4;grid-row:1}.r .lk{grid-row:2;justify-self:start}.r .lk:nth-child(3){grid-column:2}.r .lk:nth-child(4){grid-column:3/5;justify-self:end}.r .pn{grid-row:2}.r .pn:nth-child(3){grid-column:2}.r .pn:nth-child(4){grid-column:3/5;justify-self:end}.tr{grid-template-columns:26px minmax(0,1fr) 76px 58px 56px;column-gap:8px}}
 `;
 // T3 supplies these inside the app; a standalone page needs its own.
+const FOLD_CSS = `
+[hidden]{display:none!important}#old{display:flex;justify-content:space-between;width:100%;padding:6px 8px;border:0;border-radius:6px;background:var(--soft);color:var(--mut);font:inherit;cursor:pointer}#old:hover{background:var(--hover)}
+`;
 const PAGE_CSS = `:root{--background:#fff;--foreground:#18181b;--muted-foreground:#71717a;--secondary:#f4f4f5;--border:#e4e4e7;--success:#16a34a;--warning:#b45309;--info:#2563eb;--font-sans:system-ui,sans-serif;color-scheme:light}
 @media(prefers-color-scheme:dark){:root{--background:#111113;--foreground:#ececee;--muted-foreground:#9a9aa1;--secondary:#232327;--border:#2f2f35;--success:#34d399;--warning:#fbbf24;--info:#60a5fa;color-scheme:dark}}
 html{background:var(--background)}body{max-width:760px;margin:0 auto;padding:16px}
 `;
 const CLOCK = `(()=>{const a=document.getElementById('age'),t=Date.parse(a.dataset.t),D=${duration};setInterval(()=>{a.textContent=D((Date.now()-t)/1000)},1000)})()`;
+// Cards share their draw time with sibling frames. A newer card replies to older arrivals.
+const FOLD = `((thread,at)=>{
+  if(parent===window)return;
+  const card=document.getElementById('card'),old=document.getElementById('old');
+  const mine={orchestrateCard:thread,at};
+  function show(visible){
+    card.hidden=!visible;
+    old.lastElementChild.textContent=visible?'Hide':'Show';
+    old.setAttribute('aria-expanded',String(visible));
+  }
+  old.onclick=()=>show(card.hidden);
+  function siblings(){
+    return Array.from({length:parent.length},(_,index)=>parent[index]).filter(frame=>frame!==window);
+  }
+  addEventListener('message',({data,source})=>{
+    if(!data||data.orchestrateCard!==thread||!Number.isSafeInteger(data.at)||data.at<0
+      ||Object.keys(data).length!==2||!Object.hasOwn(data,'orchestrateCard')||!Object.hasOwn(data,'at')
+      ||!siblings().includes(source))return;
+    if(data.at<at)source.postMessage(mine,'*');
+    if(data.at>at&&old.hidden){
+      show(false);
+      old.hidden=false;
+    }
+  });
+  for(const frame of siblings())frame.postMessage(mine,'*');
+})`;
 const ARROW = '<svg class="ar" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 7l4-4M3.6 3H7v3.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>';
 
 function link(label, href, style, tail = '') {
@@ -604,11 +636,13 @@ export function render(data, { env = null, times = null, standalone = false, ope
     return `<details class="sec"${tasks.some(task => isOpen(task.id)) ? ' open' : ''}><summary><b>${title}</b><span>${tasks.length}</span></summary>${rows}</details>\n`;
   }).join('');
 
-  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${e(data.project)}</title><style>${CSS}${standalone ? PAGE_CSS : ''}</style></head><body>
-<h1>${e(data.project)}</h1>
+  const foldButton = standalone ? '' : '<button id="old" type="button" aria-controls="card" aria-expanded="false" hidden><span>Older dashboard, replaced by a newer one below</span><span>Show</span></button><div id="card">';
+  const foldScript = standalone ? '' : `;${FOLD}(${JSON.stringify(data.thread).replace(/</g, '\\u003c')},${now.getTime()})`;
+  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${e(data.project)}</title><style>${CSS}${standalone ? PAGE_CSS : FOLD_CSS}</style></head><body>
+${foldButton}<h1>${e(data.project)}</h1>
 <div class="stats"${times?.opened ? '' : ' style="--n:3"'}>${stats.map(([name, value]) => `<div><span>${name}</span>${value}</div>`).join('')}</div><div class="bar"><i style="width:${counted.length ? (100 * done) / counted.length : 0}%"></i></div>
 <div class="g cols"><span>#</span><span>Task</span><span>Branch</span><span>Built by</span><span>Reviewed by</span><span class="n">Score</span></div>
-${sections}${team && `<details class="sec"><summary><b>Team</b><span>${data.team.length} lead${data.team.length > 1 ? 's' : ''}</span></summary>${team}</details>\n`}<script>${CLOCK}</script></body></html>
+${sections}${team && `<details class="sec"><summary><b>Team</b><span>${data.team.length} lead${data.team.length > 1 ? 's' : ''}</span></summary>${team}</details>\n`}${standalone ? '' : '</div>'}<script>${CLOCK}${foldScript}</script></body></html>
 `;
   // Closed height at the 728px desktop width. T3 grows the card when a row is opened.
   const height = (standalone ? 32 : 0) + 26 * Math.ceil(data.project.length / 60) + 61 + 13 + 26

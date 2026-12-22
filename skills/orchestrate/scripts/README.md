@@ -5,7 +5,8 @@
   [dashboard.md](../references/dashboard.md) for its commands and data shape.
   Older task files are upgraded when read. New updates use `branch` and
   optional `at`. The renderer uses indexed, read-only T3 lookups for timing
-  and final reports when those records are available.
+  and final reports when those records are available. In T3, embedded cards
+  fold when they see a newer card from the same thread.
   It needs Node.js 22 or newer and has no dependencies. Agent time and count
   need `node:sqlite` and T3 Code's local records, and are left out without them.
 

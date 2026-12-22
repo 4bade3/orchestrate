@@ -17,6 +17,11 @@ and [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Fold older cards when a newer card appears in the same thread. Draw a new
+  card when a change is visible to the user.
+- Keep the final report visible if a later message in the same run is blank
+  or still streaming.
+
 - Group the task card into Needs you, Working, Others, Done, and Team. Show
   required decisions directly in the card and collapse reports and reviews.
 - Use branch and optional push or PR progress for work location. Upgrade

@@ -153,8 +153,9 @@ already in. It needs Node.js 22 or newer.
 
 ![Sample task card with one row open](docs/dashboard-sample-open.png)
 
-The card is redrawn at most once per turn, and only when a task changed. There
-is no background thread and no schedule. Tasks are never deleted, renamed, or
+The card is redrawn at most once per turn when a change is visible to the
+user. A newer card folds older cards in the same thread to one line with a
+Show / Hide button. There is no background thread and no schedule. Tasks are never deleted, renamed, or
 renumbered unless you ask, and the script refuses an update that would do so.
 
 The task file is stored in `~/.agents/orchestrate/tasks/` on your machine.

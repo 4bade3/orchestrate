@@ -104,17 +104,23 @@ reports show a shortening note.
 Agent time, counts and reports use indexed, read-only queries against local T3
 records. The card still works when those records are unavailable.
 
+When cards from the same thread share a T3 view, older cards fold to one line
+with a Show / Hide button. Folding state lives in the frame. If T3 unloads the
+newer card and reloads the older one, the older card opens until it sees a newer
+card again. Standalone pages stay open.
+
 ## When to do what
 
 1. **Start.** When a request first produces or changes work, run `init` and
    add every task before the first spawn. Skip this for plain questions,
    lookups and chat. Name the project once and keep the name. Add later
    requests in the same thread to the same file.
-2. **Update.** When a task's state changes (work started, a lead finished, a PR
-   or CI event, a user decision), run `set`, then `render`, then
+2. **Update.** Run `set` to record the change. Draw a new card only when
+   something visible changes, such as a task moving section, a new “For you”
+   item, or a PR opening or merging. A restarted lead only needs a task-file
+   update. Run `render`, then
    `html_render({path: <out>, height: <height>, title: <title>})`, at most once
-   per turn and near its end. No schedule and no polling. Nothing changed
-   means no new card.
+   per turn and near its end. No schedule and no polling.
 3. **After compaction or a restart,** run `show` before anything else.
 4. **PRs.** Call `watch_pull_request` for each open PR until it is merged or
    closed.
