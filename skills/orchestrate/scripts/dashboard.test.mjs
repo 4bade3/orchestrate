@@ -31,6 +31,7 @@ const green = () => ({
 });
 const ev = m => evaluate(normalize(m, NOW));
 const noKnown = ({ known: _k, ...r }) => r;
+const stateModelOf = s => ({ ...s.model, now: NOW });
 
 // ---------- v1 helpers ----------
 
@@ -396,6 +397,12 @@ test('renderState: team from threads plus facts; two end ticks in a row make it 
   assert.deepEqual([r.end, r.done, s.endTicks, r.cadenceMs], [false, false, 0, CADENCE_IDLE]);
 });
 
+test('a watcher fact status cannot override the thread status (idle fact on a running thread)', () => {
+  const m = normalize(snap([th('r', null, 'root', 'running', 40), th('a', 'r', 'Lead', 'running', 30), th('b', 'r', 'Done lead', 'idle', 30)],
+    { team: [{ threadId: 'a', status: 'idle', commits: 2 }, { threadId: 'b', status: 'running' }] }), NOW);
+  assert.deepEqual(m.team.map(r => [r.threadId, r.status, r.commits]), [['a', 'running', 2], ['b', 'done', undefined]]);
+});
+
 test('renderState: PR watch and unwatch are listed until merge confirms them', () => {
   const s = emptyState();
   const [p1, p2] = ['https://github.com/example-org/app/pull/1', 'https://github.com/example-org/app/pull/2'];
@@ -552,6 +559,49 @@ test('stages: never-pushed branches merged locally (fast-forward or --no-ff) are
   assert.deepEqual(changed(s, []).branches, ['fresh']);
   mergePatch(s, { where: [{ id: 'work:fresh', settled: true }] }); // local-only work meant to stay
   assert.deepEqual(changed(s, []).branches, []);
+});
+
+test('stages: a branch that only synced to main or had its commit reset away stays Local; an amended commit merged is Main', async t => {
+  const { work, commit } = await repoPair(t);
+  for (const b of ['ffsync', 'rbsync', 'rst']) git(work, 'branch', b);
+  await commit('m1.txt', 'main moves on');
+  git(work, 'checkout', '-q', 'ffsync'); git(work, 'merge', '-q', 'main'); // fast-forward sync
+  git(work, 'checkout', '-q', 'rbsync'); git(work, 'rebase', '-q', 'main'); // rebase sync
+  git(work, 'checkout', '-q', 'rst'); await commit('r.txt', 'undone'); git(work, 'reset', '-q', '--hard', 'HEAD~1');
+  git(work, 'merge', '-q', 'main');
+  git(work, 'checkout', '-q', 'main'); git(work, 'checkout', '-q', '-b', 'amend'); await commit('x.txt', 'first');
+  await writeFile(join(work, 'x.txt'), 'second'); git(work, 'commit', '-q', '-a', '--amend', '-m', 'amended');
+  git(work, 'checkout', '-q', 'main'); git(work, 'merge', '-q', '--ff-only', 'amend');
+  const by = Object.fromEntries(stages(work, ['ffsync', 'rbsync', 'rst', 'amend'], { gh: false }).branches.map(b => [b.branch, b.stage]));
+  assert.deepEqual(by, { ffsync: 'local', rbsync: 'local', rst: 'local', amend: 'main' });
+});
+
+test('stages: worktree branches from origin/main use their own tree; local-only Main rows ask for a push', async t => {
+  const { d, work } = await repoPair(t);
+  const wt = n => join(d, n);
+  const wcommit = async (n, f) => { await writeFile(join(wt(n), f), n); git(wt(n), 'add', f); git(wt(n), 'commit', '-q', '-m', n); };
+  for (const n of ['wt-new', 'wt-dirty', 'wt-done']) git(work, 'worktree', 'add', '-q', '-b', n, wt(n), 'origin/main');
+  assert.equal(git(work, 'config', '--get', 'branch.wt-new.merge').trim(), 'refs/heads/main');
+  await wcommit('wt-dirty', 'dw.txt'); await wcommit('wt-done', 'd.txt');
+  git(work, 'merge', '-q', '--ff-only', 'wt-dirty'); git(work, 'merge', '-q', '--no-ff', '-m', 'merge wt-done', 'wt-done');
+  await writeFile(join(wt('wt-dirty'), 'dw.txt'), 'edited');
+  let r = stages(work, ['wt-new', 'wt-dirty', 'wt-done'], { gh: false });
+  assert.deepEqual(r.branches.map(b => [b.branch, b.stage, b.dirty]), [['wt-new', 'local', false], ['wt-dirty', 'local', true], ['wt-done', 'main', false]]);
+  assert.equal(r.where.find(w => w.branch === 'wt-done').unpushed, true);
+  const s = emptyState();
+  mergePatch(s, { where: r.where, needsYou: [{ id: 'push-main', title: 'Push main' }] });
+  let needs = normalize(stateModelOf(s), NOW).needsYou;
+  assert.deepEqual(needs.filter(n => n.id === 'push-main').length, 1); // not doubled
+  git(work, 'push', '-q', 'origin', 'main');
+  r = stages(work, ['wt-done'], { gh: false });
+  assert.equal(r.where[0].unpushed, false);
+  mergePatch(s, { where: r.where });
+  needs = normalize(stateModelOf(s), NOW).needsYou;
+  assert.equal(needs.some(n => n.id === 'push-main'), false);
+  mergePatch(s, { needsYou: [{ id: 'push-main', _remove: true }] });
+  mergePatch(s, { where: [{ id: 'x', label: 'y', stage: 'main', unpushed: true }] });
+  needs = normalize(stateModelOf(s), NOW).needsYou;
+  assert.deepEqual(needs.map(n => [n.id, n.title, n.auto]), [['push-main', 'Push main', true]]);
 });
 
 test('stages: reads PR state from gh and tolerates a missing gh', async t => {
