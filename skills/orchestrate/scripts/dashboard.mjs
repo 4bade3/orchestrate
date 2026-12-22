@@ -344,12 +344,22 @@ export function readTimes(data, dbPath) {
       const latestRun = `SELECT status FROM ${T}runs WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 1`;
       const pending = ['queued', 'preparing', 'starting', 'running', 'waiting'];
       const active = `SELECT 1 FROM ${T}subagents WHERE child_thread_id = ? AND status IN (${pending.map(status => `'${status}'`).join(', ')}) LIMIT 1`;
+      // Some providers omit phase. For those, use the last settled answer of a completed run.
       const message = `SELECT m.created_at AS at,
           substr(json_extract(m.payload_json, '$.text'), 1, ${REPORT_LIMIT + 1}) AS text
         FROM ${T}runs r JOIN ${T}messages m ON m.message_id = (
-          SELECT message_id FROM ${T}messages
-          WHERE thread_id = r.thread_id AND run_id = r.run_id AND role = 'assistant'
-          ORDER BY created_at DESC, message_id DESC LIMIT 1
+          SELECT candidate.message_id FROM ${T}messages candidate
+          WHERE candidate.thread_id = r.thread_id AND candidate.run_id = r.run_id AND candidate.role = 'assistant'
+            AND EXISTS (
+              SELECT 1 FROM ${T}turn_items item
+              WHERE item.thread_id = candidate.thread_id AND item.run_id = candidate.run_id
+                AND item.type = 'assistant_message' AND item.status = 'completed'
+                AND json_valid(item.payload_json)
+                AND json_extract(item.payload_json, '$.messageId') = candidate.message_id
+                AND (json_extract(item.payload_json, '$.phase') IS NULL
+                  OR json_extract(item.payload_json, '$.phase') = 'final_answer')
+            )
+          ORDER BY candidate.created_at DESC, candidate.message_id DESC LIMIT 1
         )
         WHERE r.thread_id = ? AND r.status = 'completed' AND m.streaming = 0
           AND CASE WHEN json_valid(m.payload_json)

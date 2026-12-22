@@ -264,6 +264,9 @@ function database(t, { index = true, messageIndex = true } = {}) {
     CREATE TABLE ${P}runs (run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, status TEXT);
     CREATE TABLE ${P}messages (message_id INTEGER PRIMARY KEY, thread_id TEXT, run_id TEXT, role TEXT,
       streaming INTEGER, created_at TEXT, payload_json TEXT);
+    CREATE TABLE ${P}turn_items (thread_id TEXT, run_id TEXT, type TEXT, status TEXT, payload_json TEXT);
+    CREATE INDEX turn_message ON ${P}turn_items(thread_id, json_extract(payload_json, '$.messageId'))
+      WHERE type = 'assistant_message' AND json_valid(payload_json);
     CREATE UNIQUE INDEX run_order ON ${P}runs(thread_id, ordinal);
     CREATE INDEX a ON ${P}provider_turns(thread_id); CREATE INDEX b ON ${P}subagents(child_thread_id);`);
   if (messageIndex) db.exec(`CREATE INDEX message_order ON ${P}messages(thread_id, created_at, message_id)`);
@@ -316,20 +319,29 @@ test('only settled reports from indexed child runs are shown, with reviewer fall
     const P = 'orchestration_v2_projection_';
     const thread = db.prepare(`INSERT OR REPLACE INTO ${P}threads VALUES (?, ?, ?)`);
     const run = db.prepare(`INSERT INTO ${P}runs VALUES (?, ?, ?, ?)`);
-    const message = db.prepare(`INSERT INTO ${P}messages VALUES (NULL, ?, ?, 'assistant', ?, ?, ?)`);
+    const insertMessage = db.prepare(`INSERT INTO ${P}messages VALUES (NULL, ?, ?, 'assistant', ?, ?, ?)`);
+    const turnItem = db.prepare(`INSERT INTO ${P}turn_items VALUES (?, ?, 'assistant_message', 'completed', ?)`);
+    const message = (threadId, runId, streaming, at, text, phase) => {
+      const { lastInsertRowid: messageId } = insertMessage.run(threadId, runId, streaming, at, JSON.stringify({ text }));
+      turnItem.run(threadId, runId, JSON.stringify({ messageId, phase }));
+    };
     for (const id of ['old', 'new', 'working', 'active', 'stream', 'reviewer', 'stranger', 'other', 'interrupted']) {
       const lineage = ['stranger', 'other'].includes(id) ? {} : { relationshipToParent: 'subagent' };
       thread.run(id, now, JSON.stringify({ lineage }));
       run.run(id, id, 1, 'completed');
-      message.run(id, id, 0, now, JSON.stringify({ text: `Interim ${id}` }));
-      message.run(id, id, 0, id === 'new' ? '2026-01-01T01:01:00Z' : now, JSON.stringify({ text: `Final ${id}` }));
+      message(id, id, 0, now, `Interim ${id}`, 'commentary');
+      message(id, id, 0, id === 'new' ? '2026-01-01T01:01:00Z' : now, `Final ${id}`,
+        id === 'reviewer' ? undefined : 'final_answer');
     }
     run.run('running', 'working', 2, 'running');
-    message.run('working', 'running', 0, now, '{"text":"Interim working again"}');
+    message('working', 'running', 0, now, 'Interim working again', 'commentary');
     run.run('cancelled', 'interrupted', 2, 'interrupted');
-    message.run('interrupted', 'cancelled', 0, now, '{"text":"Interim interrupted"}');
+    message('interrupted', 'cancelled', 0, now, 'Interim interrupted', 'commentary');
+    run.run('commentary-only', 'interrupted', 3, 'completed');
+    message('interrupted', 'commentary-only', 0, now, 'Interim commentary', 'commentary');
+    message('interrupted', 'commentary-only', 0, now, 'Interim partial answer', 'partial_answer');
     db.exec(`INSERT INTO ${P}subagents (child_thread_id, status) VALUES ('active', 'running')`);
-    message.run('stream', 'stream', 1, now, '{"text":"Still streaming"}');
+    message('stream', 'stream', 1, now, 'Still streaming', 'final_answer');
     db.close();
     return path;
   };
