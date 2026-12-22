@@ -3,11 +3,13 @@
 //
 // Commands (all print one JSON line on stdout):
 //   dashboard.mjs changed --state S --threads list.json [--root R] [--since T] [--title X]
-//       -> {changed:[threadId], fresh:[threadId], root:boolean, branches:[name]}  threads whose updatedAt moved (or are new)
-//   dashboard.mjs merge   --state S --patch patch.json      -> {ok:true, counts}
+//       -> {changed:[threadId], fresh:[threadId], root:boolean, branches:[name], known}  threads whose updatedAt moved
+//          (or are new); known = ids/titles of objectives, needsYou and drift already stored, for the watcher to reuse
+//   dashboard.mjs merge   --state S --patch patch.json      -> {ok:true, counts}  (patch.watched / patch.unwatched confirm PR watches)
 //   dashboard.mjs render  --state S --out F [--standalone] [--no-refresh] [--open]
 //   dashboard.mjs render  model.json --out F [...]           (no state: render a hand-written model)
 //       -> {out, height, done, end, why, cadenceMs, rows}; with --state also cadenceChanged, watch:[PR url], unwatch:[PR url]
+//          (listed again every render until merge confirms them)
 //   dashboard.mjs stages  --repo DIR --branches a,b [--main M] [--staging S] [--no-gh]
 //       -> {repo, main, staging, branches:[...], where:[...], prs:[...]}  (read-only git/gh)
 //   dashboard.mjs snap.json --out F [--state S] [--standalone]   (v1 snapshot; still works)
@@ -15,7 +17,7 @@
 // MODEL (what render draws; counts, ring, elapsed, summaries and pipeline are computed here):
 //   {title, now?, since?, rootThreadId?, final?,
 //    objectives:[{id, title, short?, status: done|running|waiting|dropped|blocked|todo, stage?, note?, links:[LINK]}],
-//    drift:{added:[{title, href?}], dropped:[{title, href?}]},
+//    drift:{added:[{id?, title, href?}], dropped:[{id?, title, href?}]},
 //    where:[{id, label, stage: local|feature|staging|main, branch?, href?, detail?, settled?, closed?}],
 //    needsYou:[{id?, kind: approve|merge|decision|login|review|other, icon?, title, href?, branch?}],
 //    team:[{threadId, title, level, status: running|waiting|done|failed, stage?, round?, score?, createdAt?,
@@ -27,7 +29,9 @@
 //    threads?:[t3_thread_list rows]}   (with threads, team rows come from the thread tree and
 //                                        `team` entries only add facts by threadId)
 //   LINK = {kind: thread|branch|pr|ci|url, label, href?, state?}
-// hrefs are kept only when they start with http(s):// or t3-thread://. All text is escaped.
+// hrefs are kept only when they start with http(s):// or t3-thread://; a markdown link [Title](url) (the
+// t3_thread_list `link` form) is reduced to its url first. A thread with waitingForInput adds a Needs-you row
+// `input:<threadId>` and counts as user-pending. All text is escaped.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -46,12 +50,21 @@ export function safeHref(h) {
   return /^(https?:\/\/|t3-thread:\/\/)[^\s"'<>`]+$/i.test(s) ? s : null;
 }
 
+// A t3_thread_list `link` is markdown, `[Title](t3-thread://v2/<env>/<threadId>)`; a bare URL also works.
+// Returns the sanitised URL (same rules as safeHref) or null.
+export function threadHref(link) {
+  const s = String(link ?? '').trim();
+  const m = /\]\(\s*<?([^\s()<>]+)>?\s*\)$/.exec(s);
+  return safeHref(m ? m[1] : s);
+}
+
 // ---------- v1 helpers (thread metadata) ----------
 
 export function statusOf(t) {
   const s = String(t.status ?? '').toLowerCase();
   // a lead that ended its turn but still waits on children is not finished
   const p = t.pendingBackgroundTasks;
+  if (t.waitingForInput) return 'waiting'; // asked the user something
   if (s === 'completed' && ((Array.isArray(p) ? p.length : Number(p) || 0) > 0 || t.blockedOnThreadWait)) return 'waiting';
   if (RUNNING.has(s)) return 'running';
   if (s === 'waiting') return 'waiting';
@@ -157,11 +170,11 @@ function teamFromThreads(model, now) {
     return {
       threadId: r.t.threadId, title: String(r.t.title ?? '').replace(SCORE_RE, '').trim(), level,
       status: r.status, round: r.round, score: r.score, createdAt: r.t.createdAt, updatedAt: r.t.updatedAt,
-      model: r.t.model, href: r.t.link, prs: r.prs, ...rest, children: [],
+      model: r.t.model, href: threadHref(r.t.link) ?? undefined, input: !!r.t.waitingForInput, prs: r.prs, ...rest, children: [],
     };
   };
   for (const r of rows) {
-    if (r.depth === 0) { model._root = { title: r.t.title, status: r.status, createdAt: r.t.createdAt, updatedAt: r.t.updatedAt, prs: r.prs, href: r.t.link }; continue; }
+    if (r.depth === 0) { model._root = { title: r.t.title, status: r.status, createdAt: r.t.createdAt, updatedAt: r.t.updatedAt, prs: r.prs, href: threadHref(r.t.link) ?? undefined, input: !!r.t.waitingForInput }; continue; }
     if (r.depth === 1) { lead = mk(r, 'L1'); out.push(lead); } else if (lead) lead.children.push(mk(r, 'L2'));
   }
   for (const l of out) {
@@ -188,11 +201,24 @@ export function normalize(input, now = Date.now()) {
   const fromThreads = m.threads && m.rootThreadId ? teamFromThreads(m, m.now) : null;
   const fix = r => ({ ...r, status: normTeam(r.status), stage: normStage(r.stage), links: arr(r.links), children: arr(r.children).map(fix) });
   m.team = (fromThreads ?? arr(m.team)).map(fix);
+  m.needsYou = withInputNeeds(m);
   if (!m.title && m._root?.title) m.title = m._root.title;
   return m;
 }
 
 const flat = team => team.flatMap(r => [r, ...r.children]);
+
+// A thread waiting for the user's input becomes a Needs-you row `input:<threadId>` (unless the
+// watcher already added that id); such rows drop out again once the thread no longer waits.
+function withInputNeeds(m) {
+  const rows = [...(m._root ? [{ ...m._root, threadId: m.rootThreadId }] : []), ...flat(m.team)];
+  const waiting = new Map(rows.filter(r => r.input).map(r => [`input:${r.threadId}`, r]));
+  const known = new Set(rows.map(r => `input:${r.threadId}`));
+  const out = m.needsYou.filter(n => !(String(n.id ?? '').startsWith('input:') && known.has(n.id) && !waiting.has(n.id)));
+  for (const [id, r] of waiting) if (!out.some(n => n.id === id))
+    out.push({ id, kind: 'decision', title: `Reply to ${String(r.title ?? 'thread').replace(SCORE_RE, '').trim()}`, href: r.href, auto: true });
+  return out;
+}
 
 // End condition: true only when the work is truly over. `why` lists what is still open.
 export function evaluate(m) {
@@ -214,7 +240,11 @@ export function evaluate(m) {
   }
   if (m.needsYou.length) why.push(`${m.needsYou.length} need you`);
   const end = why.length === 0;
-  const working = active.length > 0 || rootActive || ciRunning;
+  // a thread waiting for the user's input, and leads or a root that only wait on such a thread, are
+  // user-pending: they keep the card open but at the 60 min cadence
+  const anyInput = rows.some(r => r.input) || !!m._root?.input;
+  const busy = r => r.status === 'running' || (r.status === 'waiting' && !r.input && !(r.children ?? []).some(c => c.input));
+  const working = rows.some(busy) || (rootActive && !m._root.input && (m._root.status === 'running' || !anyInput)) || ciRunning;
   return { end, why, cadenceMs: end ? 0 : working ? CADENCE_ACTIVE : CADENCE_IDLE };
 }
 
@@ -274,8 +304,8 @@ details[open]>summary>.car{transform:rotate(90deg)}
 a.row:hover{background:var(--sec)}
 .go{color:var(--mut);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:45%}
 a.row:hover .go{color:var(--fg)}
-.mini{display:flex;gap:2px;width:84px;flex:none}
-.mini i{flex:1;height:6px;border-radius:2px;background:var(--ok)}
+.mini{display:flex;gap:2px;max-width:84px;overflow:hidden;flex:none}
+.mini i{flex:0 1 auto;width:12px;min-width:2px;height:6px;border-radius:2px;background:var(--ok)}
 .mini i.run{background:var(--run)}.mini i.wait{background:var(--wait)}.mini i.bad{background:var(--bad)}.mini i.off{background:var(--sec)}
 .od details details{border-top:none}
 .od details details summary{padding:5px 4px}
@@ -291,7 +321,7 @@ a.row:hover .go{color:var(--fg)}
 .tm{color:var(--mut);white-space:nowrap}
 .flash{animation:f 1.2s}
 @keyframes f{0%,40%{background:color-mix(in srgb,var(--run) 22%,transparent)}100%{background:transparent}}
-@media(max-width:480px){.stop{gap:4px;padding:3px 7px 3px 6px}.stop .nm{font-size:10px}.mini{width:48px}.hide-s{display:none}}
+@media(max-width:480px){.stop{gap:4px;padding:3px 7px 3px 6px}.stop .nm{font-size:10px}.mini{max-width:48px}.hide-s{display:none}}
 @media(max-width:360px){.stop .nm{display:none}}
 @media(prefers-reduced-motion:reduce){.d.run{animation:none}.flash{animation:none}}
 `;
@@ -314,13 +344,13 @@ const NEED_ICON = { approve: '✋', merge: '⤴', decision: '⚖︎', login: '�
 const arrow = h => (h && h.startsWith('t3-thread:') ? '→' : '↗');
 const tgt = h => (h && !h.startsWith('t3-thread:') ? ' target="_blank" rel="noopener"' : '');
 const A = (href, cls, inner, extra = '') => {
-  const h = safeHref(href);
+  const h = threadHref(href);
   return h ? `<a class="${cls}" href="${esc(h)}"${tgt(h)}${extra}>${inner}</a>` : `<span class="${cls}"${extra}>${inner}</span>`;
 };
 
 function linkChip(l) {
   const label = esc(l.label ?? l.kind ?? '');
-  const h = safeHref(l.href);
+  const h = threadHref(l.href);
   switch (l.kind) {
     case 'branch': return A(h, 'br', label);
     case 'pr': return A(h, `chip ${l.state === 'merged' ? 'mg' : l.state === 'closed' ? 'bad' : 'pr'}`, `${label}${h ? ' ↗' : ''}`);
@@ -371,7 +401,7 @@ function teamHtml(m, now, final) {
     if (r.model) stats.push(['Model', `<b>${esc(shortModel(r.model))}</b>`]);
     if (r.openFindings != null && r.openFindings !== 0) stats.push(['Open', `<b>${esc(r.openFindings)}</b>`]);
     const links = [];
-    if (safeHref(r.href)) links.push(linkChip({ kind: 'thread', label: 'Thread', href: r.href }));
+    if (threadHref(r.href)) links.push(linkChip({ kind: 'thread', label: 'Thread', href: r.href }));
     if (r.branch) links.push(linkChip({ kind: 'branch', label: r.branch, href: r.branchHref }));
     for (const p of arr(r.prs)) if (p.url || p.num) links.push(linkChip({ kind: 'pr', label: p.n ? `${p.n} ${p.state}` : `#${p.num}`, href: p.url, state: p.state }));
     for (const l of r.links) links.push(linkChip(l));
@@ -443,12 +473,12 @@ export function renderModel(input, { standalone = false, noRefresh = false, open
     const ci = st.prOpen.some(p => p.ci === 'fail') ? ' ✗' : st.prOpen.some(p => p.ci === 'running') ? ' ◐' : st.prOpen.every(p => p.ci === 'pass') ? ' ✓' : '';
     const bad = st.prOpen.some(p => p.ci === 'fail' || p.conflict) ? 'bad' : st.prOpen.some(p => p.behind) ? 'x' : 'pr';
     const href = st.prOpen.length === 1 && st.openCount === 1 ? st.prOpen[0].url : repoPulls(st.prOpen.find(p => p.url)?.url);
-    prChip = A(href, `chip ${bad}`, `${st.openCount} PR${ci}${safeHref(href) ? ' ↗' : ''}`);
+    prChip = A(href, `chip ${bad}`, `${st.openCount} PR${ci}${threadHref(href) ? ' ↗' : ''}`);
   }
   if (st.mergedCount) {
     const merged = st.prs.filter(p => p.state === 'merged');
     const href = merged.length === 1 ? merged[0].url : repoPulls(merged.find(p => p.url)?.url)?.concat('?q=is%3Amerged');
-    prChip += A(href, 'chip mg hide-s', `${st.mergedCount} merged${safeHref(href) ? ' ↗' : ''}`);
+    prChip += A(href, 'chip mg hide-s', `${st.mergedCount} merged${threadHref(href) ? ' ↗' : ''}`);
   }
   const flag = m.needsYou.length ? `<button class="chip x" data-open="you" title="needs you">⚑ ${m.needsYou.length}</button>`
     : final ? `<button class="chip ${st.failed ? 'x' : 'mg'}" data-open="recent">${st.failed ? 'Ended' : '✓ Done'}</button>` : '';
@@ -469,7 +499,7 @@ export function renderModel(input, { standalone = false, noRefresh = false, open
     const order = [...m.where.entries()].sort((a, b) => STAGES.findIndex(s => s[0] === a[1].stage) - STAGES.findIndex(s => s[0] === b[1].stage));
     where = `<details id="where" style="border-top:none"${O}><summary style="display:none"></summary><div class="body" style="padding-left:2px">${order.map(([i, w]) => {
       const go = w.detail ?? w.branch ?? '';
-      const h = safeHref(w.href);
+      const h = threadHref(w.href);
       return A(h, 'row', `<i class="dot ${STAGE_CLS[w.stage]}"></i><span class="t">${esc(w.label)}${w.closed ? ' <span class="tm">(closed)</span>' : ''}</span><span class="go">${esc(go)}${h ? ' ' + arrow(h) : ''}</span>`, ` id="w-${i}"`);
     }).join('')}</div></details>`;
   }
@@ -479,7 +509,7 @@ export function renderModel(input, { standalone = false, noRefresh = false, open
     `<div class="lbls">${m.objectives.map(o => `<span>${esc(o.short ?? o.title)}</span>`).join('')}</div>` : '';
   // needs you
   const you = m.needsYou.length ? `<details class="you" id="you"${O}><summary><span class="car">▶</span><span class="ic">⚑</span><span class="t">Needs you</span><span class="chip x">${m.needsYou.length}</span></summary><div class="body">${m.needsYou.map(n => {
-    const h = safeHref(n.href);
+    const h = threadHref(n.href);
     return A(h, 'row', `<span class="ic">${esc(n.icon ?? NEED_ICON[n.kind] ?? '⚑')}</span><span class="t">${esc(n.title)}</span>${n.branch ? `<span class="br hide-s">${esc(n.branch)}</span>` : ''}<span class="go">${h ? arrow(h) : ''}</span>`);
   }).join('')}</div></details>` : '';
   // asked
@@ -501,7 +531,7 @@ export function renderModel(input, { standalone = false, noRefresh = false, open
   // recent
   const ev = [...m.recent].filter(e => e.title).sort((a, b) => (ts(b.ts) || 0) - (ts(a.ts) || 0)).slice(0, 8);
   const recent = `<details id="recent"${O}><summary><span class="car">▶</span><span class="ic">↻</span><span class="t">Recent</span><span class="mono tm hide-s">${ev[0] ? `${hhmm(ts(ev[0].ts), now)} · ${esc(String(ev[0].title).slice(0, 28))}` : ''}</span></summary><div class="body mono">${ev.map(e => {
-    const h = safeHref(e.href);
+    const h = threadHref(e.href);
     return A(h, 'row', `<span class="tm">${hhmm(ts(e.ts), now)}</span><span class="d ${TEAM[normTeam(e.status)] ?? 'ok'}"></span><span class="t">${esc(e.title)}</span><span class="go">${h ? arrow(h) : ''}</span>`);
   }).join('') || '<div class="row tm">nothing yet</div>'}</div></details>`;
   const teamOut = open ? team.replace(/<details /g, '<details open ') : team;
@@ -536,7 +566,7 @@ export function render(input, opts = {}) {
 // ---------- state ----------
 
 const KEYS = { objectives: o => o.id ?? o.title, team: t => t.threadId, prs: p => p.url ?? (p.number != null ? String(p.number) : null), needsYou: n => n.id ?? n.title, where: w => w.id ?? w.branch ?? w.label };
-const META = ['threadId', 'parentThreadId', 'title', 'status', 'model', 'createdAt', 'updatedAt', 'link', 'pullRequests', 'linkedPullRequest', 'pullRequestCount', 'openPullRequestCount', 'settled', 'pendingBackgroundTasks', 'blockedOnThreadWait'];
+const META = ['threadId', 'parentThreadId', 'title', 'status', 'model', 'createdAt', 'updatedAt', 'link', 'pullRequests', 'linkedPullRequest', 'pullRequestCount', 'openPullRequestCount', 'settled', 'pendingBackgroundTasks', 'blockedOnThreadWait', 'waitingForInput'];
 
 export function emptyState() {
   return { v: 2, rootThreadId: null, title: null, since: null, seen: {}, threads: {}, model: { objectives: [], drift: { added: [], dropped: [] }, where: [], needsYou: [], team: [], recent: [], prs: [] }, endTicks: 0, cadenceMs: null, watched: [] };
@@ -561,32 +591,47 @@ function deep(a, b) {
   for (const [k, v] of Object.entries(b)) o[k] = isObj(v) && isObj(a[k]) ? deep(a[k], v) : v;
   return o;
 }
-function mergeKeyed(list, patch, key) {
+const slug = t => String(t ?? '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || null;
+// Merges by key; with `alt` an item that has no key match falls back to the same title, and new
+// items get id = slug(title) so the next tick can reuse it (see `known`).
+function mergeKeyed(list, patch, key, alt) {
   const out = [...arr(list)];
   for (const raw of arr(patch)) {
-    const p = asItem(raw), k = key(p);
-    const i = k == null ? -1 : out.findIndex(x => key(x) === k);
+    const p = { ...asItem(raw) }, k = key(p);
+    let i = k == null ? -1 : out.findIndex(x => key(x) === k);
+    if (i < 0 && alt && alt(p) != null) i = out.findIndex(x => alt(x) === alt(p));
+    if (alt && p.id == null && i < 0 && !p._remove) {
+      let id = slug(p.title), n = 2;
+      while (id && out.some(x => x.id === id)) id = `${slug(p.title)}-${n++}`;
+      if (id) p.id = id;
+    }
     if (p._remove) { if (i >= 0) out.splice(i, 1); continue; }
     if (i >= 0) out[i] = deep(out[i], p); else out.push(p);
   }
   return out;
 }
 
+const byTitle = x => (x?.title == null ? null : String(x.title).trim().toLowerCase());
 export function mergePatch(state, patch) {
   for (const k of ['rootThreadId', 'title', 'since']) if (patch[k] != null) state[k] = patch[k];
   if (patch.final != null) state.model.final = !!patch.final;
   for (const [k, key] of Object.entries(KEYS)) {
     if (patch[k] == null) continue;
     const items = k === 'team' ? [...flattenFacts(patch.team).values()].map(({ children: _c, ...r }) => r) : patch[k];
-    state.model[k] = mergeKeyed(state.model[k], items, key);
+    state.model[k] = mergeKeyed(state.model[k], items, key, k === 'objectives' || k === 'needsYou' ? byTitle : null);
   }
   if (patch.pipeline && isObj(patch.pipeline)) {
     const items = Object.entries(patch.pipeline).flatMap(([stage, l]) => arr(l).map(it => ({ ...asItem(it), stage })));
     state.model.where = mergeKeyed(state.model.where, items, KEYS.where);
   }
   if (patch.drift) for (const side of ['added', 'dropped'])
-    state.model.drift[side] = mergeKeyed(state.model.drift[side], arr(patch.drift[side]).map(asItem), d => d.title);
+    state.model.drift[side] = mergeKeyed(state.model.drift[side], arr(patch.drift[side]).map(asItem), d => d.id ?? null, byTitle);
   if (patch.recent) addRecent(state, arr(patch.recent).map(asItem));
+  // PR watch confirmations: render keeps listing a url in watch/unwatch until it is confirmed here
+  const watched = new Set(arr(state.watched));
+  for (const u of arr(patch.watched)) watched.add(u);
+  for (const u of arr(patch.unwatched)) watched.delete(u);
+  state.watched = [...watched];
   return state;
 }
 
@@ -619,10 +664,10 @@ export function changed(state, list, { root, since, title } = {}) {
     if (state.seen[t.threadId] !== u) {
       out.changed.push(t.threadId);
       if (t.threadId === state.rootThreadId) out.root = true;
-      else if (!prev) { out.fresh.push(t.threadId); events.push({ ts: t.createdAt, status: 'running', title: `▶ ${t.title ?? t.threadId}`, href: t.link }); }
+      else if (!prev) { out.fresh.push(t.threadId); events.push({ ts: t.createdAt, status: 'running', title: `▶ ${t.title ?? t.threadId}`, href: threadHref(t.link) ?? undefined }); }
       const was = prev ? statusOf(prev) : null, is = statusOf(t);
       if (t.threadId !== state.rootThreadId && (is === 'done' || is === 'failed') && was !== is)
-        events.push({ ts: t.updatedAt, status: is, title: `${is === 'done' ? '✓' : '✗'} ${t.title ?? t.threadId}`, href: t.link });
+        events.push({ ts: t.updatedAt, status: is, title: `${is === 'done' ? '✓' : '✗'} ${t.title ?? t.threadId}`, href: threadHref(t.link) ?? undefined });
     }
     state.seen[t.threadId] = u;
   }
@@ -631,9 +676,22 @@ export function changed(state, list, { root, since, title } = {}) {
   addRecent(state, events);
   // branches still on their way to main, so each tick re-checks them with `stages`
   out.branches = [...new Set(arr(state.model.where).filter(w => w.branch && normStage(w.stage) !== 'main' && !w.settled && !w.closed).map(w => w.branch))];
+  out.known = known(state);
   return out;
 }
-const pick = t => Object.fromEntries(META.filter(k => t[k] !== undefined).map(k => [k, t[k]]));
+
+// What the board already holds, so a fresh watcher session reuses ids instead of adding copies.
+export function known(state) {
+  let needs = arr(state.model.needsYou);
+  try { needs = normalize(stateModel(state)).needsYou; } catch { /* no root yet */ }
+  const d = side => arr(state.model.drift?.[side]).map(x => ({ id: x.id, title: x.title }));
+  return {
+    objectives: arr(state.model.objectives).map(o => ({ id: o.id, title: o.title, status: o.status })),
+    needsYou: needs.map(n => ({ id: n.id, title: n.title })),
+    drift: { added: d('added'), dropped: d('dropped') },
+  };
+}
+const pick = t => Object.fromEntries(META.filter(k => t[k] !== undefined).map(k => [k, k === 'link' ? threadHref(t[k]) ?? undefined : t[k]]).filter(([, v]) => v !== undefined));
 
 export function stateModel(state) {
   return { ...state.model, title: state.title ?? state.model.title, since: state.since, rootThreadId: state.rootThreadId, threads: Object.values(state.threads) };
@@ -649,14 +707,12 @@ export function renderState(state, opts = {}) {
   const r = renderModel(m, { ...opts, final });
   const prev = state.cadenceMs;
   state.cadenceMs = final ? 0 : ev.cadenceMs;
-  // PR watches: watch each open PR once; unwatch merged or closed ones, and all of them at the end
+  // PR watches: list each open PR until merge gets {"watched":[url]}; list merged or closed ones (all
+  // of them at the end) until merge gets {"unwatched":[url]}. Render itself never marks them.
   const watched = new Set(arr(state.watched));
   const prs = arr(state.model.prs).filter(p => safeHref(p.url));
   const watch = final ? [] : prs.filter(p => (p.state ?? 'open') === 'open' && !watched.has(p.url)).map(p => p.url);
   const unwatch = final ? [...watched] : prs.filter(p => p.state === 'merged' || p.state === 'closed').map(p => p.url).filter(u => watched.has(u));
-  for (const u of watch) watched.add(u);
-  for (const u of unwatch) watched.delete(u);
-  state.watched = [...watched];
   return { ...r, done: final, end: ev.end, why: ev.why, cadenceMs: state.cadenceMs, cadenceChanged: prev !== state.cadenceMs, watch, unwatch };
 }
 
@@ -687,10 +743,24 @@ export function prFromGh(p) {
 }
 
 export function stages(repo, branches, { gh = true, main, staging } = {}) {
-  const run = (cmd, args) => { try { return execFileSync(cmd, args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20000 }).trim(); } catch { return null; } };
+  const run = (cmd, args, input) => { try { return execFileSync(cmd, args, { cwd: repo, encoding: 'utf8', input, stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'ignore'], timeout: 20000, maxBuffer: 64 << 20 }).trim(); } catch { return null; } };
   const git = (...a) => run('git', a);
   const has = ref => git('rev-parse', '--verify', '-q', ref) != null;
   const count = range => Number(git('rev-list', '--count', range)) || 0;
+  const patchId = diff => (diff ? run('git', ['patch-id', '--stable'], diff)?.split(/\s/)[0] || null : null);
+  // Read-only "is this branch's change already in base?" for squash or rebase merges: merging it
+  // into base would leave base's tree unchanged, or its whole diff matches one commit on base.
+  const contentIn = (ref, base) => {
+    if (!base) return false;
+    const tree = git('merge-tree', '--write-tree', base, ref)?.split('\n')[0];
+    if (tree && tree === git('rev-parse', `${base}^{tree}`)) return true;
+    const mb = git('merge-base', base, ref);
+    const id = mb && patchId(git('diff', mb, ref));
+    if (!id) return false;
+    for (const c of (git('rev-list', '--max-count=300', `${mb}..${base}`) ?? '').split('\n').filter(Boolean))
+      if (patchId(git('show', '--format=', c)) === id) return true;
+    return false;
+  };
   if (git('rev-parse', '--git-dir') == null) throw new Error(`not a git repo: ${repo}`);
   const remotes = (git('remote') ?? '').split('\n').filter(Boolean);
   const remote = remotes.includes('origin') ? 'origin' : remotes[0] ?? null;
@@ -717,11 +787,17 @@ export function stages(repo, branches, { gh = true, main, staging } = {}) {
     if (ref) {
       info.ahead = local ? (remoteRef ? count(`${remoteRef}..${b}`) : mainRef ? count(`${mainRef}..${b}`) : 1) : 0;
       info.commits = mainRef ? count(`${mainRef}..${ref}`) : 0;
-      const inMain = mainRef && git('merge-base', '--is-ancestor', ref, mainRef) != null;
-      const inStaging = stagingRef && git('merge-base', '--is-ancestor', ref, stagingRef) != null;
-      info.stage = info.dirty || info.ahead > 0 ? 'local'
-        : pr?.state === 'merged' ? (pr.base && pr.base === stagingName ? 'staging' : 'main')
-          : inMain ? 'main' : inStaging ? 'staging' : 'feature';
+      const prStage = pr?.state === 'merged' ? (pr.base && pr.base === stagingName ? 'staging' : 'main') : null;
+      // a local branch that never had an upstream and has no commits of its own is new work, not Main
+      const fresh = local && !remoteRef && !pr && info.commits === 0 && git('config', '--get', `branch.${b}.merge`) == null;
+      const unpushed = remoteRef ? info.ahead > 0 : local && info.commits > 0;
+      const inMain = mainRef && (git('merge-base', '--is-ancestor', ref, mainRef) != null || (info.commits > 0 && contentIn(ref, mainRef)));
+      const inStaging = stagingRef && (git('merge-base', '--is-ancestor', ref, stagingRef) != null || contentIn(ref, stagingRef));
+      info.stage = info.dirty || fresh ? 'local'
+        // merged PR whose remote branch is gone (or matches): main/staging even if a squash left it "ahead"
+        : prStage && (!remoteRef || info.ahead === 0) ? prStage
+          : remoteRef && info.ahead > 0 ? 'local'
+            : inMain ? 'main' : inStaging ? 'staging' : unpushed ? 'local' : 'feature';
     } else if (pr?.state === 'merged') info.stage = pr.base && pr.base === stagingName ? 'staging' : 'main';
     out.branches.push(info);
     if (info.stage) out.where.push({
