@@ -148,15 +148,8 @@ top-level threads for user work.
 ## Add-on C: live dashboard
 
 Enable this with Add-on B when the user wants to watch a team. Just before
-L0 spawns the first L1 of a request, it launches one cheap, read-only watcher
-thread. The watcher reasons about the request and draws one collapsed card:
-what was asked and its status, where the work is (Local, Feature, Staging,
-Main), what needs the user, the team with rounds and scores, and recent events.
-It ticks every 15 minutes while agents or CI run and every 60 minutes while
-only the user or PR reviews are pending, and stops only when the work is truly
-over. It never spawns, edits work or messages other threads. After each L1
-finishes, L0 sends the word `tick` to the watcher with `t3_thread_send`.
-Launch and tick prompts and the no-T3 fallback are in
-[dashboard.md](references/dashboard.md); the renderer is
-`scripts/dashboard.mjs`. Name critic threads "Critic round N" and retitle
-them "... · S/10" after each review so rounds and scores show up.
+the first L1 spawn, L0 launches one cheap, read-only watcher thread that draws
+the whole request as one card, ticking every 15 minutes while work runs and
+every 60 while only the user waits. After each L1 finishes, L0 sends the word
+`tick` to it with `t3_thread_send`. Prompts, rules and the no-T3 fallback:
+[dashboard.md](references/dashboard.md).
