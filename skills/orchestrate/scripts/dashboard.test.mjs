@@ -75,13 +75,14 @@ test('legacy files keep task identities and upgrade only usable location details
   assert.equal(readFileSync(file, 'utf8'), original);
   assert.deepEqual(data.asked.map(({ id, task }) => [id, task]), old.asked.map(({ id, task }) => [id, task]));
   assert.deepEqual(data.asked.map(({ status, branch, at }) => [status, branch, at]),
-    [['Done', 'main', undefined], ['Needs you', 'feat/next', 'PR #9'], ['Working', 'draft', 'Local'],
+    [['Done', 'main', 'Merged'], ['Needs you', 'feat/next', 'PR #9'], ['Working', 'draft', 'Local'],
       ['Needs you', 'feat/remote', 'Pushed'], ['Needs you', undefined, undefined], ['Needs you', undefined, undefined]]);
   assert.deepEqual(data.asked[0].links, [['PR #8', 'https://example.com/8']]);
   assert.equal(data.asked[3].left, 'Choose a size.');
   for (const i of [1, 4, 5]) assert.match(data.asked[i].left, /Confirm/);
   assert.deepEqual(data.extra, [{ id: 'A', task: 'Cleanup', status: 'Done', why: 'Old files' }]);
   const html = render(data, { open: ['4'] }).html;
+  assert.match(html, /aria-current="step">Merged<\/span>/);
   assert.match(html, /class="t decision-row legacy" data-task="[^"]+" open><summary class="g">.*<span class="task-name">Remote<\/span>.*<span class="preview">Choose a size\.<\/span><\/summary><div class="task-content">.*<div class="task-body"><p class="todo"><b>Left to do<\/b><span>Choose a size\./);
   assert.match(html, /Choose the largest upload to accept\./);
   assert.match(html, /Bigger uploads are rejected\./);
@@ -106,16 +107,17 @@ test('deployment can advance independently after task completion', t => {
   }
 });
 
-test('a deployment branch does not imply a verified release', t => {
+test('a branch does not imply a verified release', t => {
   const { file, set } = setup(t);
   set({ asked: [
     { task: 'Prepare staging', status: 'Done', branch: 'staging' },
     { task: 'Prepare production', status: 'Done', branch: 'production' },
+    { task: 'Work on main', status: 'Working', branch: 'main' },
   ] });
   assert.doesNotMatch(render(load(file)).html, /<span aria-current="step"/);
-  set({ asked: [{ id: '1', at: 'Staging' }, { id: '2', at: 'Production' }] });
+  set({ asked: [{ id: '1', at: 'Staging' }, { id: '2', at: 'Production' }, { id: '3', at: 'Merged' }] });
   const html = render(load(file)).html;
-  assert.deepEqual([...html.matchAll(/aria-current="step">([^<]+)/g)].map(match => match[1]), ['Staging', 'Production']);
+  assert.deepEqual([...html.matchAll(/aria-current="step">([^<]+)/g)].map(match => match[1]), ['Merged', 'Staging', 'Production']);
 });
 
 test('updates require a user action and use branch and optional progress', t => {
@@ -803,7 +805,7 @@ test('decision validation, rendering and clipboard messages preserve the task re
     ...decision, options: options.map((option, index) => index === 1 ? { ...option, requirement } : option),
   });
   assert.throws(() => set({ asked: [{ id: '1', decision: withRequirement(' \n\t ') }] }), /requirement must be text/);
-  assert.throws(() => set({ asked: [{ id: '1', decision: withRequirement('  SET the\n   limit to 100. ') }] }), /must have distinct requirements/);
+  assert.throws(() => set({ asked: [{ id: '1', decision: withRequirement('  SET the   limit to 100. ') }] }), /must have distinct requirements/);
   const html = render(load(file), { standalone: true, open: ['1'] }).html;
   assert.equal((html.match(/class="btn copy"/g) || []).length, 3);
   assert.match(html, /<span class="recommended">Recommended<\/span><b>Medium<\/b><p class="requirement">Set the limit to 500\.<\/p><p class="reason">Leaves room\.<\/p><\/div><button[^>]*>Copy<\/button>/);
@@ -842,6 +844,18 @@ test('decision validation, rendering and clipboard messages preserve the task re
 
   set({ asked: [{ id: '1', decision: yamlDecision }] });
   assert.equal(load(file).asked[0].decision.options[1].requirement, yamlRequirement);
+});
+
+test('distinct YAML indentation is preserved when comparing decision requirements', t => {
+  const { file, set } = setup(t);
+  const nested = 'Apply this YAML:\n\n  config:\n    enabled: true';
+  const sibling = 'Apply this YAML:\n\n  config:\n  enabled: true';
+  const choices = requirement => ({ ...decision, options: decision.options.map((option, index) => ({
+    ...option, requirement: [nested, requirement, option.requirement][index],
+  })) });
+  set({ asked: [{ task: 'Choose YAML', status: 'Needs you', left: 'Choose nesting.', decision: choices(sibling) }] });
+  assert.deepEqual(load(file).asked[0].decision.options.slice(0, 2).map(option => option.requirement), [nested, sibling]);
+  assert.throws(() => set({ asked: [{ id: '1', decision: choices(nested.replaceAll('\n', '\r\n')) }] }), /must have distinct requirements/);
 });
 
 
@@ -893,11 +907,11 @@ test('overview rows keep task IDs, work status and recorded release location', t
     ['2', 'Publish', 'Done · main'],
     ['3', 'Finish locally', 'Done · Local · feat/local'],
   ]);
-  assert.deepEqual([...html.matchAll(/aria-current="step">([^<]+)/g)].map(match => match[1]), ['PR #3', 'Merged', 'Local']);
+  assert.deepEqual([...html.matchAll(/aria-current="step">([^<]+)/g)].map(match => match[1]), ['PR #3', 'Local']);
   assert.doesNotMatch(list, /Production|PR open/);
 });
 
-test('recorded session time can include a task thread outside project lineage', { skip: !sqlite }, t => {
+test('agent time lists project threads and keeps external session time on its task', { skip: !sqlite }, t => {
   const path = database(t);
   const { file, set } = setup(t);
   set({ asked: [{ task: 'Session from an earlier run', sessions: [['Builder', 'stranger']] }] });
@@ -905,7 +919,33 @@ test('recorded session time can include a task thread outside project lineage', 
   const times = readTimes(data, path);
   assert.equal(Math.round(times.seconds), 8 * 60);
   assert.equal(Math.round(times.byThread.get('stranger')), 59 * 60);
-  assert.match(render(data, { times }).html, /#1 · 59m session time/);
+  const { html } = render(data, { env: ENV, times });
+  assert.match(html, /#1 · 59m session time/);
+  const view = html.match(/<div id="agent-time-view".*?<\/ul><p class="view-note">[^<]+/)[0];
+  const expected = ['root', 'lead', 'native'].map(id => duration(times.byThread.get(id), 2));
+  assert.deepEqual([...view.matchAll(/<small>([^<]+)<\/small><\/li>/g)].map(match => match[1]), expected);
+  assert.ok(view.includes(`Project agent time totals ${duration(times.seconds, 2)}`));
+  assert.doesNotMatch(view, /stranger|59m/);
+});
+
+test('agent time counts a shared thread once and preserves its role models', { skip: !sqlite }, t => {
+  const { file, set } = setup(t);
+  set({ asked: [
+    { task: 'Build', rounds: [{ round: 1, found: 'Checks passed', built: ['Builder model', 'lead'], reviewed: ['Reviewer model', 'lead'], score: '9/10' }] },
+    { task: 'Lead another task' },
+  ], team: [{ task: '2', name: 'Delivery', model: 'Lead model', thread: 'lead' }] });
+  const data = load(file);
+  const { html } = render(data, { env: ENV, times: readTimes(data, database(t)) });
+  const view = id => html.match(new RegExp(`<div id="${id}-view".*?</ul>`))[0];
+  const agents = view('agent-time');
+  assert.equal([...agents.matchAll(/\/threads\/env-1\/lead"/g)].length, 1);
+  assert.match(agents, /Builder \(Builder model\), Reviewer \(Reviewer model\), Lead \(Lead model\)<\/b><small>3m · 2 tasks/);
+  assert.match(html, /<small>Builders<\/small><b class="">1<\/b>/);
+  assert.match(html, /<small>Reviewers<\/small><b class="">1<\/b>/);
+  assert.match(view('builders'), /<b>Builder model<\/b><small>3m · 1 task/);
+  assert.match(view('reviewers'), /<b>Reviewer model<\/b><small>3m · 1 task/);
+  assert.doesNotMatch(view('builders'), /Reviewer model|Lead model/);
+  assert.doesNotMatch(view('reviewers'), /Builder model|Lead model/);
 });
 
 // Set DASHBOARD_PLAYWRIGHT to a local Playwright package entry point to run browser checks.
@@ -979,7 +1019,8 @@ test('accordion, team views, measured metrics and decision state work together',
     },
   ], team: [{ task: '3', name: 'Delivery', thread: 'lead', model: 'Delta' }] });
   const data = load(file);
-  const times = { seconds: 260, byThread: new Map([['builder', 65], ['reviewer-1', 90], ['reviewer-2', 30], ['lead', 20]]),
+  const byThread = new Map([['builder', 65], ['reviewer-1', 90], ['reviewer-2', 30], ['lead', 20], ['root', 55]]);
+  const times = { seconds: 260, byThread, projectThreads: new Set(byThread.keys()),
     reports: new Map([['lead', { at: NOW.toISOString(), text: 'The lead report.' }]]) };
   const renderPage = (open = []) => render(data, { standalone: true, env: ENV, times, open, now: NOW }).html;
   const page = await browser.newPage({ viewport: { width: 728, height: 750 } });

@@ -37,6 +37,8 @@ export function safeUrl(value) {
 const nonblankText = (value, at) => (typeof value === 'string' && value.trim()
   ? value : fail(`${at} must be text`));
 const text = (value, at) => nonblankText(value, at).replace(/\s+/g, ' ').trim();
+const requirementKey = (value, at) => /[\r\n]/.test(value)
+  ? value.replace(/\r\n?/g, '\n') : text(value, at).toLowerCase();
 const url = (value, at) => (safeUrl(value) ? value : fail(`${at} must be an http(s) link without a login in it`));
 const oneOf = list => (value, at) => (list.includes(value) ? value : fail(`${at} must be one of: ${list.join(', ')}`));
 const score = (value, at) => (/^(10|\d(\.\d+)?)\/10$/.test(value) ? value : fail(`${at} must look like 9/10`));
@@ -77,10 +79,10 @@ const decision = (value, at) => {
   if (!out.description) fail(`${at}.description is missing`);
   if (!out.options || out.options.length !== 3) fail(`${at}.options must contain exactly three options`);
   if (out.options.filter(option => option.recommended).length !== 1) fail(`${at}.options must have exactly one recommendation`);
-  for (const key of ['label', 'requirement']) {
-    const values = new Set(out.options.map(option => text(option[key], at).toLowerCase()));
-    if (values.size !== 3) fail(`${at}.options must have distinct ${key}s`);
-  }
+  const labels = new Set(out.options.map(option => option.label.toLowerCase()));
+  const requirements = new Set(out.options.map(option => requirementKey(option.requirement, at)));
+  if (labels.size !== 3) fail(`${at}.options must have distinct labels`);
+  if (requirements.size !== 3) fail(`${at}.options must have distinct requirements`);
   return out;
 };
 
@@ -90,7 +92,7 @@ const TASK = {
     ? fail(`${at}: there is no "On hold". Use Needs you if the user has to act, or Working if an agent does`) : oneOf(STATUSES)(value, at)),
   branch: text, built: text, reviewed: text, score,
   asked: text, why: text, result: text, how: text, left: text, decision,
-  // Record verified deployment stages explicitly.
+  // Record verified release stages explicitly.
   at: (value, where) => (typeof value === 'string' && /^(Local|Pushed|Merged|Staging|Production|PR #\d+)$/.test(value) ? value : fail(`${where} must be Local, Pushed, Merged, Staging, Production or PR #<number>`)),
   sessions: list(session), links: list(pair(url)), rounds: list(round),
 };
@@ -161,7 +163,7 @@ function upgrade(task) {
   }
   if (['Yes', 'Merged'].includes(steps.main?.[0])) {
     task.branch = 'main';
-    delete task.at;
+    if (!['Staging', 'Production'].includes(task.at)) task.at = 'Merged';
   } else if (task.branch && !task.at) {
     if (reached(steps.pr) && pr) task.at = pr;
     else if (reached(steps.feature)) task.at = 'Pushed';
@@ -443,7 +445,7 @@ export function readTimes(data, dbPath) {
         }
       }
       const leads = new Map(data.team.filter(lead => lead.thread).map(lead => [lead.thread, worked(lead.thread).wall]));
-      return { opened, seconds, agents: ids.size - roots.size, byThread, leads, reports };
+      return { opened, seconds, agents: ids.size - roots.size, projectThreads: ids, byThread, leads, reports };
     } catch {
       return reports.size ? { reports } : null;
     }
@@ -993,8 +995,7 @@ function measuredTime(ids, times) {
 }
 
 function releaseRoute(task) {
-  const stage = task.at?.startsWith('PR #') ? 'Pull request' : task.at
-    ?? (task.branch === 'main' ? 'Merged' : null);
+  const stage = task.at?.startsWith('PR #') ? 'Pull request' : task.at;
   const stages = ['Local', 'Pushed', 'Pull request', 'Merged', 'Staging', 'Production'];
   if (!stages.includes(stage)) return '';
   return `<div class="release-route" role="group" aria-label="Release stage">${stages.map(label =>
@@ -1071,21 +1072,32 @@ export function render(data, { env = null, times = null, standalone = false, ope
     const location = facts([['Branch', task.branch], ['Location', task.at], ['Score', task.score]]);
     return `<details class="task-team-fallback rv"><summary><b>Team &amp; project links</b></summary><div class="team-view"><div class="pane-header">${back}<small>#${e(task.id)}</small></div><h2 class="view-title">${e(task.task)}</h2><p class="view-note">Team &amp; project links</p>${links ? `<div class="project-links">${links}</div>` : ''}${location ? `<dl>${location}</dl>` : ''}${people.length ? `<ul class="people">${people.map(person => personRow(person)).join('')}</ul>` : ''}${!links && !location && !people.length ? '<p class="view-note">No team or project links recorded.</p>' : ''}${taskTime(task) ? '<p class="view-note">Session time adds up measured work from the recorded threads. A thread can cover several tasks.</p>' : ''}</div></details>`;
   };
-  const roster = role => {
-    const records = new Map();
-    for (const [task, people] of peopleByTask) {
-      for (const person of people) {
-        if (!person.id || (role && person.role !== role)) continue;
-        if (!records.has(person.id)) records.set(person.id, { ...person, models: new Set(), scores: [], tasks: new Set() });
-        const entry = records.get(person.id);
-        entry.tasks.add(task.id);
-        for (const model of person.models) entry.models.add(model);
+  const threads = new Map();
+  for (const [task, people] of peopleByTask) {
+    for (const person of people) {
+      if (!person.id) continue;
+      if (!threads.has(person.id)) threads.set(person.id, { roles: new Map(), tasks: new Set() });
+      const thread = threads.get(person.id);
+      if (!thread.roles.has(person.role)) {
+        thread.roles.set(person.role, { ...person, models: new Set(), scores: [], tasks: new Set() });
       }
+      const entry = thread.roles.get(person.role);
+      thread.tasks.add(task.id);
+      entry.tasks.add(task.id);
+      for (const model of person.models) entry.models.add(model);
     }
-    return [...records.values()];
-  };
+  }
+  const roster = role => [...threads.values()].map(thread => thread.roles.get(role)).filter(Boolean);
   const builders = roster('Builder');
   const reviewers = roster('Reviewer');
+  const agents = [...times?.projectThreads ?? []].filter(id => Number.isFinite(times.byThread.get(id))).map(id => {
+    const thread = threads.get(id);
+    const roles = [...thread?.roles.values() ?? []];
+    if (roles.length === 1) return roles[0];
+    const role = roles.length ? 'Multiple roles' : roots.has(id) ? 'Project thread' : 'Agent';
+    const models = roles.map(entry => entry.models.size ? `${entry.role} (${[...entry.models].join(', ')})` : entry.role);
+    return { role, label: role, id, models, scores: [], tasks: thread?.tasks ?? new Set() };
+  });
   const rosterMetric = (role, records) => {
     const incomplete = [...peopleByTask.values()].some(people =>
       people.some(person => person.role === role && !person.id));
@@ -1095,7 +1107,7 @@ export function render(data, { env = null, times = null, standalone = false, ope
   };
   const builderMetric = rosterMetric('Builder', builders);
   const reviewerMetric = rosterMetric('Reviewer', reviewers);
-  const metricView = (id, name, records, note) => `<div id="${id}" class="metric-view"><div class="pane-header">${back}<small>Across ${all.length} ${all.length === 1 ? 'task' : 'tasks'}</small></div><h2>${name}</h2>${records.length ? `<ul class="people">${records.map(person => personRow(person, `${person.tasks.size} ${person.tasks.size === 1 ? 'task' : 'tasks'}`)).join('')}</ul>` : '<p class="view-note">No matching threads recorded.</p>'}<p class="view-note">${note}</p></div>`;
+  const metricView = (id, name, records, note) => `<div id="${id}" class="metric-view"><div class="pane-header">${back}<small>Across ${all.length} ${all.length === 1 ? 'task' : 'tasks'}</small></div><h2>${name}</h2>${records.length ? `<ul class="people">${records.map(person => personRow(person, person.tasks.size ? `${person.tasks.size} ${person.tasks.size === 1 ? 'task' : 'tasks'}` : '')).join('')}</ul>` : '<p class="view-note">No matching threads recorded.</p>'}<p class="view-note">${note}</p></div>`;
   const metric = (id, label, value, style = '') => `<div><dt class="metric-static">${label}</dt><dd><span class="metric-static metric-value ${style}">${value}</span><button class="metric" type="button" data-view="${id}" aria-controls="task-inspector" aria-pressed="false"><small>${label}</small><b class="${style}">${value}</b></button></dd></div>`;
   const row = (task, title) => {
     const needsYou = title === 'Needs you';
@@ -1180,7 +1192,7 @@ export function render(data, { env = null, times = null, standalone = false, ope
     return `<div class="task-group"><button class="task-group-toggle ${statusClass(title)}" type="button" aria-controls="${groupId}" aria-expanded="false" aria-label="${title}, ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}">${title}<small>${tasks.length}</small></button><div id="${groupId}" hidden>${rows}</div></div>`;
   }).join('\n');
   const agentTime = timeLabel(times?.seconds);
-  const agentNote = agentTime ? `Project agent time totals ${agentTime}, including parallel work and any sessions outside this list.` : 'Measured project agent time is unavailable.';
+  const agentNote = agentTime ? `Project agent time totals ${agentTime}, including parallel work.` : 'Measured project agent time is unavailable.';
   const rosterNote = 'Each recorded thread counts once for this role, even when it worked on multiple tasks.';
   const foldButton = standalone ? '' : '<button id="old" type="button" aria-controls="card" aria-expanded="false" hidden><span>Older dashboard, replaced by a newer one below</span><span>Show</span></button><div id="card">';
   const foldScript = standalone ? '' : `;${FOLD}(${JSON.stringify(data.thread).replace(/</g, '\\u003c')},${now.getTime()})`;
@@ -1204,7 +1216,7 @@ ${team && `<details class="sec"><summary class="sh">${heading('Team', `${data.te
 <article id="task-inspector" class="task-inspector" aria-label="Task details" aria-keyshortcuts="ArrowLeft" tabindex="0" hidden><p class="inspector-empty">No tasks yet.</p></article>
 </div>
 <div hidden>
-${metricView('agent-time-view', 'Agent time', roster(), agentNote)}
+${metricView('agent-time-view', 'Agent time', agents, agentNote)}
 ${metricView('builders-view', 'Builders', builders, [rosterNote, builderMetric.note].filter(Boolean).join(' '))}
 ${metricView('reviewers-view', 'Reviewers', reviewers, [rosterNote, reviewerMetric.note].filter(Boolean).join(' '))}
 </div>
