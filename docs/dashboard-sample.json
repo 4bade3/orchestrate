@@ -102,6 +102,8 @@
    "id": "3",
    "task": "Choose limits for big clients",
    "status": "Needs you",
+   "branch": "limits/large-clients",
+   "at": "PR #14",
    "asked": "Higher limits for a few large clients.",
    "result": "Three options are ready, with the cost of each.",
    "left": "Choose one of the three proposed limits for large clients.",
@@ -109,8 +111,66 @@
     [
      "This thread",
      "sample-main"
+    ],
+    [
+     "Lead",
+     "sample-lead-3"
     ]
-   ]
+   ],
+   "links": [
+    [
+     "Repository",
+     "https://example.com/public-api"
+    ],
+    [
+     "Branch",
+     "https://example.com/public-api/tree/limits/large-clients"
+    ],
+    [
+     "Draft PR #14",
+     "https://example.com/public-api/pull/14"
+    ],
+    [
+     "Checks",
+     "https://example.com/public-api/pull/14/checks"
+    ]
+   ],
+   "rounds": [
+    {
+     "round": "1",
+     "found": "The three limits are ready. The owner needs to choose how much capacity to reserve for large clients.",
+     "built": [
+      "Sol 6.2",
+      "sample-builder-4"
+     ],
+     "reviewed": [
+      "Opus 5.6",
+      "sample-critic-4"
+     ],
+     "score": "9/10"
+    }
+   ],
+   "decision": {
+    "description": "Choose the request limit for large clients. The limit caps requests per client each minute; requests above it receive a retry time.",
+    "options": [
+     {
+      "label": "1,000 requests per minute",
+      "requirement": "Set the large-client limit to 1,000 requests per minute and return a retry time when exceeded.",
+      "recommended": false
+     },
+     {
+      "label": "5,000 requests per minute",
+      "requirement": "Set the large-client limit to 5,000 requests per minute and return a retry time when exceeded.",
+      "recommended": true,
+      "why": "It gives large clients more room while retaining a practical cap."
+     },
+     {
+      "label": "10,000 requests per minute",
+      "requirement": "Set the large-client limit to 10,000 requests per minute and return a retry time when exceeded.",
+      "recommended": false
+     }
+    ]
+   }
   },
   {
    "id": "4",
@@ -134,7 +194,7 @@
    "links": [
     [
      "PR #12",
-     "https://github.com/acme/api/pull/12"
+     "https://example.com/pull/12"
     ]
    ]
   }
@@ -153,6 +213,13 @@
    "model": "Terra 6.1",
    "status": "Working",
    "thread": "sample-lead-2"
+  },
+  {
+   "task": "3",
+   "name": "Large-client limits",
+   "model": "Sonnet 5.6",
+   "status": "Needs you",
+   "thread": "sample-lead-3"
   }
  ],
  "env": "sample-environment"

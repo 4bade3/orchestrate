@@ -133,8 +133,8 @@ The host supports direct spawns only.
 - **T3 Code delegation.** With the T3 delegate tool, the workflow uses the
   live model catalog and delegates nested or cross-provider tasks through
   T3. On other hosts, it uses native agents when available.
-- **Task dashboard.** With T3 rendering tools, the manager draws the task
-  card automatically. Outside T3, ask for a standalone card.
+- **Task dashboard.** The manager publishes the current task card before
+  workflow replies. Outside T3, the manager links a standalone card.
 
 Edit the [model table](skills/orchestrate/references/models.md) to match
 your available models. It names variants (Opus, Sonnet, Sol, Terra), and the
@@ -145,38 +145,46 @@ skill to rule out.
 
 ## Task dashboard
 
-When the dashboard is active, L0 draws one card of all your tasks in the thread you are
-already in. It needs Node.js 22 or newer.
+Every orchestrated work request gets a task dashboard in your current thread.
+The dashboard needs Node.js 22 or newer.
 
-![Sample task card with every row closed](docs/dashboard-sample.png)
+![Sample dashboard with task groups and a details pane](docs/dashboard-sample.png)
 
-- **At the top:** the project name, how long it has been open, total agent
-  time, agents used, tasks done, and how many need you.
-- **Tasks:** Needs you stays visible, followed by Working, Others when needed,
-  Done, and Team. OG marks requested work and XTR marks extra work. Rows show
-  branch, optional push or PR progress, builder, reviewer, and score.
-- **An open row:** request or reason, result, session links, and the lead's
-  report and review rounds when available. Decisions appear on a For you line
-  without opening the row.
+- **Header.** The segmented progress bar shares the project heading and
+  opens the completion count. Header totals show elapsed time, known agent
+  time, builder and reviewer counts, and how many tasks need you.
+- **Tasks.** Each task appears once, under Needs you, Working, Others, or
+  Done. Only Needs you starts expanded. On wide screens, the task list is
+  beside the details pane. On phones, the list stays above a separate details
+  pane when you select a task. OG marks requested work and XTR marks extra work.
+- **Needs you.** Select a task to read the description and three options.
+  The recommendation includes its reason. Copy an option to get a
+  ready-to-send reply with the task reference and requirement.
+- **Task overview.** Open the compact agent summary for team and project
+  links, including recorded branch, pull request, and check links. The work
+  status and branch location can change independently. Task details also show
+  the request or reason, result, report, and review rounds where available.
 - **Under the card:** every manager reply has four parts in order. **TLDR**
   includes any threads worth opening in T3. **Needs you** lists decisions by
   number or says “Nothing right now.” **My recommendation** and **Next steps**
-  follow. Answer decisions by number.
+  follow. Paste a copied option into the thread or answer by task number.
 
-![Sample task card with one row open](docs/dashboard-sample-open.png)
+![Sample dashboard with a decision selected](docs/dashboard-sample-open.png)
 
-The card is redrawn at most once per turn when a change is visible to the
-user. A newer card folds older cards in the same thread to one line with a
-Show / Hide button. There is no background thread and no schedule. Tasks are never deleted, renamed, or
+[View the phone layout](docs/dashboard-sample-mobile.png)
+
+The manager refreshes the card before kickoff, every review-round update and
+each status, decision, handoff, blocker, callback or final reply. A newer card folds older
+cards in the same thread to one line with a Show / Hide button. Tasks are never deleted, renamed, or
 renumbered unless you ask, and the script refuses an update that would do so.
 
 The task file is stored in `~/.agents/orchestrate/tasks/` on your machine.
-Agent time, counts and final reports come from T3 Code's local records when
-available, using read-only queries. Without T3 Code, the script writes a
+Agent durations come from known T3 Code run records. Missing durations are
+left out. Final reports also use read-only T3 Code queries. Without T3 Code, the script writes a
 page for your browser:
 
 ```sh
-node skills/orchestrate/scripts/dashboard.mjs render --file docs/dashboard-sample.json --standalone --out card.html
+node skills/orchestrate/scripts/dashboard.mjs render --file docs/dashboard-sample.json --standalone --open 3 --out card.html
 ```
 
 The commands and the data shape are in

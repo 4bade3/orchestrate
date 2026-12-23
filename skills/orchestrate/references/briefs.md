@@ -5,6 +5,15 @@ instead of pasting them. Never put secrets in a brief.
 When L0 acts as L1, it sends the L2 briefs directly. Use the L1 brief when
 Add-on B or the host supports nested spawns.
 
+## One-round handoff
+
+Use this when the host only returns a delegate's final result. L0 holds
+the review loop and uses the L2 builder and L2 critic briefs below as separate
+handoffs. Give both the current round number and previous findings. The critic
+returns one result with its score and findings. Before the next round, L0
+records that result, attaches the dashboard and sends the round update in the
+user thread. The task's review mode still determines when the loop stops.
+
 ## L1 (from L0)
 
 ```
@@ -14,6 +23,7 @@ Files / repo: <abs paths, base commit or branch>
 Review: <rlN, default rl-1>
 Known provider blocks: <none | codex blocked until <time> | ...>
 Constraints: <out of scope, no push, no deploy, etc.>
+At the end of each round, report the score, findings and next action to L0. Wait for L0's dashboard checkpoint before starting the next round. Use this full-loop brief only when the host supports that exchange.
 Return a final message that stands on its own in the user's task card. In plain words, give the result first, then what changed, what you checked (including the final score, rounds run and any provider blocks), and what is left. End with the fenced JSON block shown below. Use the childThreadId returned by delegate_task, or null if unavailable.
 ```
 
