@@ -1066,11 +1066,11 @@ export function render(data, { env = null, times = null, standalone = false, ope
     const metadata = [...scores, status, elapsed || (wall && wall + ' elapsed'), detail, id ? '' : 'No thread recorded'].filter(Boolean).join(' · ');
     return `<li class="person">${sessionLink([name, id])}<b>${e([...models].join(', '))}</b><small>${e(metadata)}</small></li>`;
   };
-  const taskTeam = task => {
+  const taskTeam = (task, context = '') => {
     const people = peopleByTask.get(task);
     const links = (task.links ?? []).map(([label, href]) => link(label, href, 'lk', ARROW) ?? `<span>${e(label)}</span>`).join('');
     const location = facts([['Branch', task.branch], ['Location', task.at], ['Score', task.score]]);
-    return `<details class="task-team-fallback rv"><summary><b>Team &amp; project links</b></summary><div class="team-view"><div class="pane-header">${back}<small>#${e(task.id)}</small></div><h2 class="view-title">${e(task.task)}</h2><p class="view-note">Team &amp; project links</p>${links ? `<div class="project-links">${links}</div>` : ''}${location ? `<dl>${location}</dl>` : ''}${people.length ? `<ul class="people">${people.map(person => personRow(person)).join('')}</ul>` : ''}${!links && !location && !people.length ? '<p class="view-note">No team or project links recorded.</p>' : ''}${taskTime(task) ? '<p class="view-note">Session time adds up measured work from the recorded threads. A thread can cover several tasks.</p>' : ''}</div></details>`;
+    return `<details class="task-team-fallback rv"><summary><b>Team &amp; project links</b></summary><div class="team-view"><div class="pane-header">${back}<small>#${e(task.id)}</small></div><h2 class="view-title">${e(task.task)}</h2><p class="view-note">Team &amp; project links</p>${context}${links ? `<div class="project-links">${links}</div>` : ''}${location ? `<dl>${location}</dl>` : ''}${people.length ? `<ul class="people">${people.map(person => personRow(person)).join('')}</ul>` : ''}${!context && !links && !location && !people.length ? '<p class="view-note">No team or project links recorded.</p>' : ''}${taskTime(task) ? '<p class="view-note">Session time adds up measured work from the recorded threads. A thread can cover several tasks.</p>' : ''}</div></details>`;
   };
   const threads = new Map();
   for (const [task, people] of peopleByTask) {
@@ -1116,15 +1116,16 @@ export function render(data, { env = null, times = null, standalone = false, ope
     const taskTag = needsYou && tag === 'asked' ? '' : `<span class="tag${tag === 'extra' ? ' x' : ''}">${TAGS[tag]}</span>`;
     const taskHeading = `<span class="id">${e(task.id)}</span><span class="tk"><span class="task-name">${e(task.task)}</span>${taskTag}${task.status === title ? '' : `<span class="sub">${e(task.status)}</span>`}</span>`;
     const preview = needsYou && prompt(task) ? `<span class="preview">${e(task.left)}</span>` : '';
+    const about = facts([['Asked', task.asked], ['Why', task.why], ['Result', task.result],
+      ['How', !task.rounds?.some(item => !item.group) && task.how]]);
     if (needsYou && task.decision) {
-      return `<details class="t decision-row"${rowAttributes}><summary class="g">${taskHeading}${preview}</summary><div class="task-content">${taskHeader(task)}${decisionContent(task)}${report(task)}${reviews(task)}</div>${taskTeam(task)}</details>`;
+      const context = releaseRoute(task) + (about ? `<dl>${about}</dl>` : '');
+      return `<details class="t decision-row"${rowAttributes}><summary class="g">${taskHeading}${preview}</summary><div class="task-content">${taskHeader(task)}${decisionContent(task)}${report(task)}${reviews(task)}</div>${taskTeam(task, context)}</details>`;
     }
 
     const branch = task.branch ?? '–';
     const buttons = (task.sessions ?? []).map(sessionButton).join('')
       + (task.links ?? []).map(([label, href]) => link(label, href, 'btn', ARROW) ?? e(label)).join('');
-    const about = facts([['Asked', task.asked], ['Why', task.why], ['Result', task.result],
-      ['How', !task.rounds?.some(item => !item.group) && task.how]]);
     const todo = task.left ? `<p class="todo"><b>Left to do</b><span>${e(task.left)}</span></p>` : '';
     const body = `${todo}${needsYou ? '<p>Options have not been recorded for this task yet.</p>' : ''}${about && `<dl>${about}</dl>`}${buttons && `<div class="btns">${buttons}</div>`}${report(task)}${reviews(task)}`;
     if (needsYou) {

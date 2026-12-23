@@ -96,6 +96,18 @@ test('legacy files keep task identities and upgrade only usable location details
   assert.doesNotMatch(readFileSync(file, 'utf8'), /"steps"|"latest"|On hold/);
 });
 
+test('decision overview preserves the request, result and verified release stage', t => {
+  const { file, set } = setup(t);
+  set({ asked: [{ task: 'Choose', status: 'Needs you', left: 'Pick a limit.', decision,
+    branch: 'main', at: 'Staging', asked: 'Saved request', result: 'Saved result' }] });
+  const { html } = render(load(file));
+  const overview = html.split('class="team-view"')[1].split('</details>')[0];
+  assert.match(overview, /aria-current="step">Staging/);
+  assert.match(overview, /Saved request/);
+  assert.match(overview, /Saved result/);
+  assert.equal((html.match(/class="btn copy"/g) ?? []).length, 3);
+});
+
 test('deployment can advance independently after task completion', t => {
   const { file, set } = setup(t);
   set({ asked: [{ task: 'Release', status: 'Done', branch: 'main' }] });
@@ -812,7 +824,7 @@ test('decision validation, rendering and clipboard messages preserve the task re
   assert.deepEqual([...html.matchAll(/class="btn copy" type="button" aria-label="([^"]+)"/g)].map(m => m[1]),
     ['Copy Small for task 1', 'Copy Medium for task 1', 'Copy Large for task 1']);
   assert.equal((html.match(/class="copy-status" role="status"/g) || []).length, 3);
-  assert.ok(!html.includes('Private old detail'));
+  assert.ok(!html.split('class="team-view"')[0].includes('Private old detail'));
   const messages = [...html.matchAll(/<textarea[^>]+>([\s\S]*?)<\/textarea>/g)].map(m => m[1]);
   assert.match(messages[1], /Task 1: Choose limit\nDashboard: Demo \(thread root\)\nSelected option: Medium \(recommended\)\nRequirement: Set the limit to 500/);
   let handler, copied, selection;
