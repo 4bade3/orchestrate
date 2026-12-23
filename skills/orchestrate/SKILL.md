@@ -21,7 +21,9 @@ Say “skip orchestrate” for one task, or “skip orchestrate by default” in
   Deploys, live checks, secrets, and production access stay with L0.
 - **L1, task lead:** Your brief says L1. Own one task. Start L2 builders in
   parallel where their work is independent. Run the review loop with a fresh L2
-  critic each round. Return the result, score, round count, and blockers.
+  critic each round. Report each completed round to L0 and wait for the
+  checkpoint before starting the next, as described in section 6. Return the
+  result, score, round count, and blockers.
 - **L2, builder or critic:** Your brief says L2, or another agent started you
   without naming a level. Do the assigned work yourself. Never spawn.
 
@@ -89,6 +91,13 @@ docs, plans, and copy. Questions, lookups, chat, and single commands skip it.
   responses, and open objections. Builders verify findings before making
   fixes and challenge incorrect findings with evidence.
 - Reuse passing checks for unchanged files and run targeted checks for fixes.
+- Every completed critic review is a dashboard checkpoint. Record its score,
+  findings and next action and publish the card before the round update, even
+  when the task stays in the same section. L0 owns the reply in the user thread
+  and publishes it before the next round begins. If the host cannot deliver and
+  acknowledge intermediate round results, L0 acts as L1 and uses the
+  [one-round handoff](references/briefs.md#one-round-handoff) even if nesting
+  is available. That handoff takes precedence over a full-loop L1 brief.
 
 ### Stalls in uncapped loops
 
@@ -100,8 +109,8 @@ adding context, raising effort to high, or assigning a new task lead where
 nested spawns are supported.
 
 Report each task's outcome, final score if reviewed, rounds run, provider
-blocks, and any action that needs the user. With Add-on C, use its four-part
-reply and mention any provider blocks or material gaps in the TLDR.
+blocks, and any action that needs the user. Use the dashboard and four-part
+reply required below.
 
 ## Add-on A: usage routing
 
@@ -156,26 +165,31 @@ task ID, follow the tool's `next` instruction, and cancel through
 `task_cancel` when needed. Use the task tools for delegates and keep
 top-level threads for user work.
 
-## Add-on C: task dashboard
+## Required task dashboard (L0)
 
-Use the card automatically when T3's rendering tools are available. Outside
-T3, use it on request. It needs Node.js 22 or newer. If you cannot draw the card,
-continue with the workflow and report in the thread.
-
-L0 draws one card of all tasks in the user's own thread and answers under it.
-Read [dashboard.md](references/dashboard.md) before you create the task file: it has the
-commands, the data shape and the no-T3 fallback.
+The dashboard is required for every orchestrated task that produces or changes
+work. L0 keeps one task list in the user thread and publishes the current card
+before the corresponding message. Read [dashboard.md](references/dashboard.md)
+for commands, data and the fallback.
 
 - **Start:** create the task file when a request first produces or changes
   work, before the first spawn. Skip it for plain questions, lookups and chat.
   Name the project once and keep the name. Append later requests.
 - **Never delete, rename or renumber a task unless the user explicitly asks.**
   Only state and details change.
-- **Redraw** with `html_render` at most once per turn, near its end, when a
-  change is visible to the user. Draw when a task moves section, a new “For
-  you” item appears, or a PR opens or merges. Internal events such as a lead
-  restarting only need a task-file update. No schedule and no polling. After
-  compaction or a restart, read the task file first.
+- **Needs you:** explain what the decision is and how it works. Record three
+  actionable options, mark one recommended and explain why. The user can copy
+  their choice into chat with the task reference and requirement.
+- **Publish before the message:** at kickoff, at the end of each review
+  round, and before a workflow status, decision, handoff, blocked, or final
+  reply, update the task file, run `render`, and attach the result with
+  `html_render`. Wait for the attachment to succeed before writing the reply.
+  A callback, resumed turn, or unchanged task section still needs a fresh card.
+  Combine simultaneous results only when reporting them in the same reply.
+  After compaction or restart, read the task file first.
+- **Fallback:** if the current card cannot be attached, put the standalone
+  card link first in the reply. If the file cannot be generated or opened,
+  put a Markdown task dashboard first. Include the rendering issue in the TLDR.
 - Do what you notice was missed; do not show it as missed. Work the user did
   not ask for goes under Extra with a reason.
 - Watch each open PR with `watch_pull_request` until it is merged or closed.
@@ -186,5 +200,5 @@ commands, the data shape and the no-T3 fallback.
   for more. Put failures, material gaps, and any links worth opening in the
   TLDR. Use the T3-returned Markdown link for those threads. Give each decision
   one numbered sentence starting with the task number and name, or say
-  “Nothing right now.” The user answers by number. Pass the decision on in
-  a new brief.
+  “Nothing right now.” The user can paste an option or answer by task number.
+  Pass the decision on in a new brief.

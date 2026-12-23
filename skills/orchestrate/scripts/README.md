@@ -1,12 +1,13 @@
 # Scripts
 
 - `usage-gate.mjs` picks a provider by usage (Add-on A). See below.
-- `dashboard.mjs` stores, checks, and draws the task card (Add-on C). It runs
-  automatically with T3 rendering tools and on request elsewhere. See
+- `dashboard.mjs` stores, checks, and draws the required task card. Publish
+  it before checkpoint replies in T3 or link the standalone card elsewhere. See
   [dashboard.md](../references/dashboard.md) for its commands and data shape.
   Older task files are upgraded when read. New updates use `branch` and
-  optional `at`. The renderer uses indexed, read-only T3 lookups for timing
-  and final reports when those records are available. In T3, embedded cards
+  optional `at` independently of task status. Use `links`, `sessions`, and
+  `rounds` to populate the task's team and project view. The renderer uses
+  indexed, read-only T3 lookups for known durations and final reports. In T3, embedded cards
   fold when they see a newer card from the same thread.
   It needs Node.js 22 or newer and has no dependencies. Agent time and count
   need `node:sqlite` and T3 Code's local records, and are left out without them.

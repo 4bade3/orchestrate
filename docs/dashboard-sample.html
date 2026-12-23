@@ -1,46 +1,265 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Rate limits for the public API</title><style>
-:root{--ok:var(--success,#22c55e);--run:var(--info,#3b82f6);--wait:var(--warning,#f59e0b);--mut:var(--muted-foreground,#888);--line:color-mix(in srgb,var(--foreground) 14%,transparent);--soft:color-mix(in srgb,var(--foreground) 5%,transparent);--hover:color-mix(in srgb,var(--foreground) 8%,transparent)}
-*{box-sizing:border-box}body{margin:0;font:12.5px/18px var(--font-sans);color:var(--foreground)}
-h1{margin:0;padding:0 8px;font-size:20px;line-height:26px;font-weight:600;letter-spacing:-.01em;text-wrap:balance}
-.stats{display:grid;grid-template-columns:repeat(var(--n,5),auto);justify-content:space-between;gap:10px 20px;padding:12px 8px 12px}.stats div{display:flex;flex-direction:column;gap:1px}.stats span{color:var(--mut);font-size:11.5px;line-height:16px}.stats b{font-size:15px;line-height:20px;font-weight:600;font-variant-numeric:tabular-nums}.stats .you{color:var(--wait)}
-.bar{height:3px;border-radius:2px;background:var(--hover);margin:0 8px 10px;overflow:hidden}.bar i{display:block;height:100%;background:var(--ok)}
-.g{display:grid;grid-template-columns:18px minmax(0,1fr) 164px 96px 104px 36px;column-gap:10px;align-items:center;padding:7px 8px}
-.g>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cols{padding-block:4px;color:var(--mut);font-size:11.5px}
-.sec{margin-top:6px}.sec>summary,.sh{display:flex;align-items:center;gap:8px;height:34px;padding:0 8px;border-radius:6px;background:var(--soft);font-weight:600}.sec>summary:hover{background:var(--hover)}.sec>summary span,.sh span{font-weight:400;color:var(--mut);font-variant-numeric:tabular-nums}.sec>summary::after{content:"Show";margin-left:auto;font-weight:400;color:var(--mut)}.sec[open]>summary::after{content:"Hide"}.sec[open],.sec.you{padding-bottom:6px}.sec .g,.sec .tr:first-of-type{margin-top:2px}
-.sec.you>.sh b{color:var(--wait)}
-.tk{display:flex;align-items:center;gap:7px;min-width:0}.tk>span:first-child{overflow:hidden;text-overflow:ellipsis}.tag{flex:none;font-size:10px;line-height:14px;font-weight:600;letter-spacing:.03em;padding:0 5px;background:var(--hover);border-radius:4px;color:var(--mut)}.tag.x{color:var(--run)}.sub{flex:none;font-size:11.5px;font-weight:400;color:var(--mut)}
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Rate limits for the public API</title><style>
+:root{
+  --ink:var(--foreground,CanvasText);
+  --panel:color-mix(in srgb,var(--ink) 6%,var(--background,Canvas));
+  --recess:color-mix(in oklab,var(--panel) 94%,black);
+  --line:color-mix(in srgb,var(--ink) 14%,transparent);
+  --control-line:color-mix(in srgb,var(--ink) 46%,var(--panel));
+  --hover:color-mix(in srgb,var(--ink) 10%,var(--panel));
+  --mut:color-mix(in srgb,var(--ink) 67%,transparent);
+  --ok:color-mix(in srgb,var(--success,#39be95) 65%,var(--ink));
+  --attention:light-dark(#926000,#ffcb70);
+  --violet:light-dark(#6942b6,#b9a6ff);
+  --lilac:#a58aff;
+  --accent-bg:color-mix(in srgb,var(--lilac) 14%,transparent);
+  --focus:var(--ring,var(--violet));
+  --mono:var(--font-mono,ui-monospace,monospace)
+}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;font:13px/18px var(--font-sans,system-ui,sans-serif);color:var(--ink)}
+.project-heading{display:flex;align-items:center;gap:10px;padding:8px 0 15px}
+.project-heading h1{flex:1;min-width:0;margin:0;font-size:24px;line-height:1.2;font-weight:650;letter-spacing:-.9px;overflow-wrap:anywhere}
+.completion-details{position:relative;width:37%;max-width:300px}
+.completion-trigger{display:flex;align-items:center;gap:8px;min-height:24px;border-radius:4px}
+.completion{display:flex;flex:1;gap:4px;color:var(--lilac)}
+.completion-segment{flex:1;min-width:0;height:7px;border-radius:2px;overflow:hidden;background:var(--line)}
+.completion-segment::before{content:"";display:block;width:var(--fill);height:100%;background:currentColor}
+.completion-segment[data-partial]::before{background:repeating-linear-gradient(120deg,currentColor 0 2px,transparent 2px 4px)}
+.completion-percent,.completion-count{font-size:12px;color:var(--mut);font-variant-numeric:tabular-nums}
+.completion-count{position:absolute;z-index:1;inset-inline-end:0;top:100%;width:max-content;max-width:70vw;margin:4px 0 0;padding:6px 9px;border:1px solid var(--line);border-radius:5px;background:var(--background,Canvas)}
+.visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.header-metrics{display:grid;grid-template-columns:1.25fr repeat(4,minmax(0,1fr));max-width:none;gap:0;padding:13px 0;border-block:1px solid var(--line)}
+.header-metrics>div{min-width:0;padding-inline-start:18px;border-inline-start:1px solid var(--line)}
+.header-metrics>div:first-child{border:0;padding:0}
+.header-metrics dt,.pane-header small,.dashboard-footer{font-size:12px;color:var(--mut)}
+.header-metrics b,.metric-value{display:block;font-size:19px;line-height:1.25;font-weight:590;letter-spacing:-.5px;font-variant-numeric:tabular-nums}
+.metric,.back,.task-group-toggle,.task-select,.team-select{border:0;background:none;padding:0;color:inherit;font:inherit;text-align:start;cursor:pointer}
+.metric{width:100%;display:none}
+.is-enhanced .metric{display:block}
+.is-enhanced .metric-static{display:none}
+.metric small{font-size:12px}
+.metric:hover b,.metric[aria-pressed="true"] b,.time-value,.recommended{color:var(--violet)}
+.header-metrics .attention,.attention-section .sh h2 span{color:var(--attention)}
+.completion-count,.id,.n,.br,.cols,.rh,.tr [data-label="Model"]{font-family:var(--mono);font-variant-numeric:tabular-nums}
+@media(forced-colors:active){
+  .completion-segment{forced-color-adjust:none;color:CanvasText;background:Canvas;border:1px solid CanvasText}
+  .completion-segment[data-partial]::before{width:clamp(1px,var(--fill),calc(100% - 1px))}
+  :root{--line:GrayText;--control-line:ButtonText;--mut:CanvasText;--ok:CanvasText;--attention:CanvasText;--violet:LinkText;--focus:Highlight}
+  .task-select[aria-pressed="true"]{border-inline-start:3px solid Highlight}
+}
+.sec{--task-indent:52px;margin-top:10px;padding-inline:10px;border:1px solid var(--line);border-radius:7px;background:var(--panel)}
+.sec.empty{border:0;background:none}
+.sec:not(.empty)>.sh{margin-inline:-10px;padding-inline:10px;border-radius:6px 6px 0 0;background:var(--recess)}
+details.sec:not([open])>.sh{border-radius:6px}
+.sec:not(.empty)>div.sh,.sec[open]>summary.sh{border-bottom:1px solid var(--line)}
+.sh h2{display:flex;align-items:baseline;gap:8px;min-width:0;margin:0;font-size:14px;line-height:20px;font-weight:650}
+.sh h2 span{font-size:11.5px;font-weight:400;color:var(--mut)}
+.done-section .sh h2 span{color:var(--ok)}
+div.sh{padding-block:7px}
+.sec.empty>.sh{padding-block:2px}
+summary.sh{display:flex;align-items:center;gap:8px;min-height:35px}
 summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:none}
-.t>summary{border-radius:6px}.t>summary:hover,.t[open]>summary{background:var(--hover)}summary:focus-visible,a:focus-visible{outline:2px solid var(--ring,var(--run));outline-offset:-2px}
-.id{color:var(--mut);font-variant-numeric:tabular-nums}.tk{font-weight:500}.n{text-align:right;font-variant-numeric:tabular-nums}
-.ok{color:var(--ok)}.c{font-size:12px}.br.main{color:var(--ok)}.br.feat{color:var(--run)}
-.panel{padding:12px 8px 14px 36px}
-dl{display:grid;grid-template-columns:52px minmax(0,1fr);gap:5px 12px;margin:0;max-width:600px}dt{color:var(--mut)}dd{margin:0}
-.ar{width:10px;height:10px;margin-left:5px;opacity:.6}.here{color:var(--mut)}.btns{align-items:center;display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 0}
+summary:focus-visible,a:focus-visible,button:focus-visible,textarea:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+summary.sh:focus-visible{outline-offset:-2px}
+summary.sh:hover h2,summary:hover .task-name,.rv summary:hover b{text-decoration:underline;text-underline-offset:3px}
+summary.sh::before,.t>summary::before,.rv summary::before{content:"";width:7px;height:7px;margin-inline:2px 3px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;color:var(--mut);transform:rotate(-45deg);justify-self:center;flex:none}
+details[open]>summary.sh::before,.t[open]>summary::before,.rv[open]>summary::before{transform:rotate(45deg)}
+.g{display:grid;grid-template-columns:12px 24px minmax(0,1fr) 164px 96px 104px 36px;column-gap:8px;align-items:center;padding:8px 4px 8px 0}
+.g>*{min-width:0}
+.cols{padding-block:5px;color:var(--mut);font-size:11.5px;border-bottom:1px solid var(--line)}
+.cols>span:first-child{grid-column:2}
+.t~.t,.tr+.tr{border-top:1px solid var(--line)}
+.t>summary .id{grid-column:2;overflow-wrap:anywhere}
+.tk{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 8px;font-weight:500}
+.task-name{overflow-wrap:anywhere}
+.tag,.sub{font-size:11.5px;font-weight:400;color:var(--mut)}
+.id,.br{color:var(--mut)}.n{text-align:right}
+.ok{color:var(--ok)}.c{font-size:12px}
+.g>.c,.g>.n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.task-body{padding:4px 0 14px;margin-inline-start:var(--task-indent);min-width:0}
+dl{display:grid;grid-template-columns:52px minmax(0,1fr);gap:5px 12px;margin:0;max-width:600px}dt{color:var(--mut)}dd{margin:0;overflow-wrap:anywhere}
+.ar{width:10px;height:10px;margin-left:5px;opacity:.6}.here{color:var(--mut);max-width:100%;overflow-wrap:anywhere}.btns{align-items:center;display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 0}
 .br{display:flex;gap:6px;align-items:baseline}.br>span:first-child{overflow:hidden;text-overflow:ellipsis}.at{flex:none;font-size:11px;color:var(--mut)}
-.todo{display:flex;gap:10px;padding:7px 10px;border-radius:6px;background:var(--hover);margin-bottom:10px;max-width:none}.todo>span,dd{overflow-wrap:anywhere}.todo b{flex:none;font-weight:600}.g>.todo{grid-column:2/-1;margin:7px 0 3px;white-space:normal;background:color-mix(in srgb,var(--wait) 13%,transparent)}.g>.todo b{color:var(--wait)}
-.rv{margin-top:12px;background:var(--soft);border-radius:8px}.rv summary{display:flex;gap:8px;align-items:center;height:32px;padding:0 10px}.rv summary b{font-weight:600}.rv summary span{color:var(--mut)}.rv summary::after{content:"Show";margin-left:auto;color:var(--mut)}.rv[open] summary::after{content:"Hide"}.rv p{margin:0;padding:8px 10px;max-width:620px}
-.btn{color:inherit;text-decoration:none;border:1px solid var(--line);border-radius:6px;padding:3px 10px;font-weight:500}.btn.se{background:var(--hover);border-color:transparent}.btn:hover{border-color:var(--mut)}
+.todo{display:flex;flex-wrap:wrap;gap:4px 10px;margin:0 0 10px;overflow-wrap:anywhere}.todo b{font-weight:600}
+.decision-row>summary{grid-template-columns:12px 24px minmax(0,1fr);align-items:baseline;padding-block:10px}
+.decision-row .task-name{font-size:15px;line-height:21px;font-weight:600}
+.preview{grid-column:3;color:var(--mut);margin:2px 0 0;overflow-wrap:anywhere;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.decision-row[open] .preview{display:none}
+.decision-row>.task-content>.decision-description,.decision-row>.task-content>.decision-action,.decision-row>.task-content>.option,.decision-row>.task-content>.decision-meta{margin-inline-start:var(--task-indent)}
+.decision-description{margin-block:0;padding:10px 0 12px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.decision-action{margin:0 0 12px;color:var(--mut);overflow-wrap:anywhere}
+.option{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:0 12px;padding:8px 0 12px;border-top:1px solid var(--line)}
+.option-text{min-width:0;overflow-wrap:anywhere}.option p{margin:4px 0 0;color:var(--mut);font-size:12px;overflow-wrap:anywhere}
+.option .requirement{white-space:pre-wrap}
+.recommended{display:block;margin-bottom:4px;font-size:11px;font-weight:650}
+.option.is-recommended .copy{background:light-dark(#6845b4,#b8a6ff);color:light-dark(#fff,#201443);border-color:transparent}
+.option.is-recommended .copy:hover{background:light-dark(#523496,#c9bcff)}
+.option .reason{color:var(--mut)}
+.copy{font:inherit;cursor:pointer;min-width:44px}
+.copy-status,.option textarea{grid-column:1/-1}
+.copy-status{justify-self:end;font-size:12px}
+.copy-status:empty{position:absolute}
+.option textarea{width:100%;min-height:96px;margin-top:4px;resize:vertical;color:inherit;background:var(--recess);border:1px solid var(--control-line);font:inherit}
+.decision-meta{display:flex;flex-wrap:wrap;gap:4px 16px;padding:8px 0 12px;font-size:11.5px;color:var(--mut);border-top:1px solid var(--line);max-width:none}
+.decision-meta div{display:flex;flex-wrap:wrap;gap:0 5px;min-width:0}
+.rv{margin-top:10px;border-top:1px solid var(--line)}
+.rv summary{display:flex;gap:8px;align-items:center;min-height:34px}
+.rv summary b{font-weight:600}.rv summary span{color:var(--mut);overflow-wrap:anywhere}
+.rv p{margin:0;padding:4px 0 8px;max-width:620px;overflow-wrap:anywhere}
+.btn{color:inherit;text-decoration:none;border:1px solid var(--control-line);border-radius:4px;padding:3px 8px;background:var(--recess);font-size:12px;font-weight:550;max-width:100%;overflow-wrap:anywhere}
+.btn.se,.btn:hover{background:var(--hover)}.btn:hover{border-color:var(--mut)}
 .rounds{padding-bottom:6px}
-.md{padding:2px 10px 10px;max-width:640px;overflow-wrap:anywhere}.md p{margin:0 0 8px;padding:0}.md ul,.md ol{margin:0 0 8px;padding-left:20px}.md li{margin:2px 0}.md code,.md pre{font:11.5px/17px var(--font-mono,monospace)}.md code{background:var(--hover);border-radius:4px;padding:1px 4px}.md pre{margin:0 0 8px;padding:8px 10px;background:var(--hover);border-radius:6px;overflow-x:auto}.md .lk{white-space:normal}
-.r{display:grid;grid-template-columns:40px minmax(0,1fr) 74px 74px 36px;column-gap:12px;align-items:baseline;padding:5px 10px}
-.rh{color:var(--mut);font-size:11.5px}.rg{padding:7px 10px 5px;font-weight:600}
+.md{padding:2px 0 10px;max-width:640px;overflow-wrap:anywhere}.md p{margin:0 0 8px;padding:0}.md ul,.md ol{margin:0 0 8px;padding-left:20px}.md li{margin:2px 0}.md code,.md pre{font:11.5px/17px var(--mono)}.md code{background:var(--hover);border-radius:4px;padding:1px 4px}.md pre{margin:0 0 8px;padding:8px 10px;background:var(--hover);border-radius:6px;overflow-x:auto}.md .lk{white-space:normal}
+.r{display:grid;grid-template-columns:40px minmax(0,1fr) 74px 74px 36px;column-gap:12px;align-items:baseline;padding:5px 0}
+.r>.fd,.r>.pn,.tr>*{min-width:0;overflow-wrap:anywhere}
+.rh{color:var(--mut);font-size:11.5px}.rg{padding:7px 0 5px;font-weight:600;overflow-wrap:anywhere}
 .lk{color:inherit;text-decoration:underline;text-decoration-color:var(--mut);text-underline-offset:3px;text-decoration-thickness:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.lk:hover{text-decoration-color:currentColor}
-.tr{display:grid;grid-template-columns:26px minmax(0,1fr) 90px 70px 70px;column-gap:10px;padding:5px 8px}.tr .lk{justify-self:start;max-width:100%}
-@media(max-width:600px){.g{grid-template-columns:16px minmax(0,1fr) 104px 36px;column-gap:8px}.g>:nth-child(4),.g>:nth-child(5){display:none}.g .tk{white-space:normal}.stats{grid-template-columns:repeat(3,1fr)}
-.panel{padding-left:8px}.rh{display:none}.r{grid-template-columns:14px 1fr auto auto;row-gap:2px}.r .fd{grid-column:2/4}.r .n{grid-column:4;grid-row:1}.r .lk{grid-row:2;justify-self:start}.r .lk:nth-child(3){grid-column:2}.r .lk:nth-child(4){grid-column:3/5;justify-self:end}.r .pn{grid-row:2}.r .pn:nth-child(3){grid-column:2}.r .pn:nth-child(4){grid-column:3/5;justify-self:end}.tr{grid-template-columns:26px minmax(0,1fr) 76px 58px 56px;column-gap:8px}}
-:root{--background:#fff;--foreground:#18181b;--muted-foreground:#71717a;--secondary:#f4f4f5;--border:#e4e4e7;--success:#16a34a;--warning:#b45309;--info:#2563eb;--font-sans:system-ui,sans-serif;color-scheme:light}
-@media(prefers-color-scheme:dark){:root{--background:#111113;--foreground:#ececee;--muted-foreground:#9a9aa1;--secondary:#232327;--border:#2f2f35;--success:#34d399;--warning:#fbbf24;--info:#60a5fa;color-scheme:dark}}
+.tr{display:grid;grid-template-columns:26px minmax(0,1fr) 90px 70px 70px;column-gap:10px;padding:7px 0}.tr .lk{justify-self:start;max-width:100%}
+#task-layout.is-enhanced{display:grid;grid-template-columns:minmax(0,43fr) minmax(0,57fr);grid-template-rows:445px;border-bottom:1px solid var(--line)}
+.task-list,.task-inspector{min-width:0;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent;overscroll-behavior:contain}
+.task-list{padding-inline-end:14px;border-inline-end:1px solid var(--line)}
+.task-inspector{padding:0 5px 10px 21px}
+.task-list:focus-visible,.task-inspector:focus-visible,.task-select:focus-visible,.task-group-toggle:focus-visible,.team-select:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.pane-header{display:flex;align-items:center;gap:8px;min-height:45px;font-weight:600}
+.pane-header small{margin-inline-start:auto;font-weight:450;text-align:end}
+.task-group-toggle{display:flex;align-items:center;gap:8px;width:100%;padding:14px 2px;font-weight:600;border-top:1px solid var(--line)}
+.task-group:first-child .task-group-toggle{border:0}
+.task-group-toggle small{margin-inline-start:auto;color:var(--mut);font-size:12px;font-weight:400}
+.task-group-toggle::before{content:"›";font-size:16px;line-height:14px;color:var(--mut)}
+.task-group-toggle:not(button)::before{content:none}
+.task-group-toggle[aria-expanded="true"]::before{transform:rotate(90deg)}
+button.task-group-toggle:hover,.back:hover{color:var(--violet)}
+.task-item{padding-bottom:9px;border-bottom:1px solid var(--line)}
+.task-item:last-child{border-bottom:0}
+.task-item.is-selected{background:var(--accent-bg);box-shadow:inset 3px 0 var(--lilac);border-radius:0 5px 5px 0;border-color:transparent}
+.task-select{display:grid;grid-template-columns:15px minmax(0,1fr) auto;align-items:start;gap:10px;width:100%;padding:10px 8px 4px;font-weight:520}
+.task-select:hover,.option:hover{background:color-mix(in srgb,var(--lilac) 9%,transparent)}
+.task-select .tag{margin-inline-start:6px}
+.task-select small{display:block;margin-top:4px;color:var(--mut);font-size:11px;font-weight:400;overflow-wrap:anywhere}
+.task-mark{text-align:center;font-size:16px}
+.task-status{color:var(--mut);overflow-wrap:anywhere}
+.task-status.working,.task-status.in-review{color:var(--violet)}
+.task-status.needs-you,.task-status.blocked,.task-group-toggle.needs-you{color:var(--attention)}
+.task-time{color:var(--mut);font:11px var(--mono);padding-top:2px;white-space:nowrap}
+.team-select{display:flex;align-items:center;gap:5px;width:100%;padding:3px 10px 3px 33px;color:var(--mut);font-size:11.5px}
+.team-select .models,.team-select b{color:var(--violet)}
+.team-select span{overflow-wrap:anywhere}
+.team-select b{margin-inline-start:auto;font-size:16px;line-height:15px}
+.team-select:hover{color:var(--ink);text-decoration:underline}
+.task-inspector h2{margin:4px 0 9px;font-size:22px;line-height:1.2;font-weight:650;letter-spacing:-.65px;overflow-wrap:anywhere}
+.task-inspector .task-body{margin:0;padding:0}
+.task-inspector .btns,.inline-tasks .pane-header,.inline-tasks .view-title{display:none}
+.task-inspector .view-title{display:block}
+.task-inspector .decision-description{border:0;padding-top:0;padding-bottom:8px}
+.task-inspector .option{padding:12px 0}
+.task-inspector .option:not(.is-recommended) .copy{background:none;border-color:var(--line)}
+.task-inspector .inspector-empty,.view-note{margin:0 0 14px;color:var(--mut)}
+.task-inspector .rh{display:none}
+.task-inspector .r{grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 8px;border-top:1px solid var(--line)}
+.task-inspector .r>*::before{content:attr(data-label) ": ";color:var(--mut);font-weight:400}
+.task-inspector .r .fd{grid-column:1/-1}
+.task-inspector .r .n{grid-column:2;grid-row:1}
+.task-inspector .r .lk{white-space:normal}
+.task-inspector pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.project-links{display:flex;gap:5px 12px;flex-wrap:wrap;font-size:12px;margin:16px 0;overflow-wrap:anywhere}
+.project-links a,.person a{color:var(--violet);text-decoration:none;white-space:normal}
+.project-links a:hover,.person a:hover{text-decoration:underline}
+.people{margin:0 0 13px;border-block:1px solid var(--line);padding:5px 0;list-style:none}
+.person{display:grid;grid-template-columns:minmax(65px,86px) minmax(0,1fr) minmax(0,auto);gap:6px;font-size:12px;align-items:baseline;padding:10px 0;overflow-wrap:anywhere}
+.person b{font-weight:550}.person small{font-size:11px;color:var(--mut);text-align:end}
+.release-route{display:flex;gap:4px;margin:15px 0;color:var(--mut);font-size:11px}
+.release-route span{flex:1;min-width:0;overflow-wrap:anywhere;border-top:3px solid var(--line);padding-top:5px}
+.release-route [aria-current="step"]{color:var(--violet);border-color:currentColor}
+.dashboard-footer{padding-block:12px}
+@media(max-width:560px){
+  #task-layout.is-enhanced{grid-template-columns:minmax(0,1fr);grid-template-rows:250px 450px}
+  .task-list{padding-inline-end:0;border:0}
+  .task-inspector{padding:0 3px 10px 0;border-top:1px solid var(--line)}
+  .project-heading h1{font-size:21px}
+  .completion-details{width:32%}
+  .header-metrics>div{padding-inline-start:4px}
+  .header-metrics dt,.header-metrics dd small{font-size:10px}
+  .header-metrics b,.metric-value{font-size:15px}
+  .pane-header{min-height:39px}
+  .task-group-toggle{padding:12px 2px}
+  .person{grid-template-columns:minmax(60px,76px) minmax(0,1fr) minmax(0,auto)}
+}
+@media(max-width:600px){
+  body{font-size:14px;line-height:21px}
+  .completion-trigger{min-height:40px}
+  .back{min-height:39px}
+  .completion-trigger:focus-visible{outline-offset:-2px}
+  .sec{--task-indent:44px}
+  .cols{display:none}
+  summary.sh,.t>summary,.rv summary{min-height:44px}
+  .t>summary.g{grid-template-columns:12px 16px repeat(2,minmax(0,1fr));gap:4px 8px;align-items:baseline}
+  .t>summary.g>.tk{grid-column:3/-1}
+  .g>.c,.g>.n{display:flex;flex-wrap:wrap;gap:2px 5px;overflow:visible;white-space:normal;overflow-wrap:anywhere;text-align:left;font-size:12px}
+  .g>.c::before,.g>.n::before{content:attr(data-label) ":";color:var(--mut)}
+  .g>[data-empty]{display:none}
+  .g>.br,.g>.n,.preview{grid-column:3/-1}
+  .g>[data-label="Built by"]{grid-column:3}
+  .g>[data-label="Reviewed by"]{grid-column:4}
+  .g>.br>span:first-child{overflow-wrap:anywhere}
+  .btns .btn,.copy{min-height:44px;display:inline-flex;align-items:center;justify-content:center;font-size:inherit}
+  .btns .btn{text-align:center}
+  .rv summary{align-content:center;flex-wrap:wrap;padding-block:8px}
+  .rh{display:none}
+  .r,.tr{grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 8px;padding:10px 0;border-top:1px solid var(--line)}
+  .r>*,.tr>*{min-width:0;overflow-wrap:anywhere;white-space:normal}
+  .r>*::before,.tr>*::before{content:attr(data-label) ": ";color:var(--mut);font-weight:400}
+  .tr:first-of-type{border-top:0}
+  .r .fd,.tr [data-label="Lead"]{grid-column:1/-1}
+  .r .n{grid-column:2;grid-row:1}.tr .n{text-align:left}
+  .r .lk,.tr .lk{overflow:visible;text-overflow:clip;white-space:normal}
+  .tr .lk{justify-self:stretch}
+  .md pre{white-space:pre-wrap;overflow-wrap:anywhere}
+}
+
+:root{--background:#fff;--foreground:#202422;--success:#07805d;--warning:#945312;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--background:#171817;--foreground:#ededeb;--success:#49cba1;--warning:#dbab6d;color-scheme:dark}}
 html{background:var(--background)}body{max-width:760px;margin:0 auto;padding:16px}
-</style></head><body>
-<h1>Rate limits for the public API</h1>
-<div class="stats"><div><span>Open for</span><b id="age" data-t="2026-01-05T09:00:00.000Z">1h 2m 3s</b></div><div><span>Total agent time</span><b>33m</b></div><div><span>Agents used</span><b>5</b></div><div><span>Done</span><b>1 of 4</b></div><div><span>Needs you</span><b class="you">1</b></div></div><div class="bar"><i style="width:25%"></i></div>
-<div class="g cols"><span>#</span><span>Task</span><span>Branch</span><span>Built by</span><span>Reviewed by</span><span class="n">Score</span></div>
-<div class="sec you"><div class="sh"><b>Needs you</b><span>1</span></div><details class="t"><summary class="g"><span class="id">3</span><span class="tk"><span>Choose limits for big clients</span><span class="tag">OG</span></span><span class="c br "><span>–</span></span><span class="c">–</span><span class="c">–</span><span class="n">–</span><span class="todo"><b>For you</b><span>Choose one of the three proposed limits for large clients.</span></span></summary><div class="panel"><dl><dt>Asked</dt><dd>Higher limits for a few large clients.</dd><dt>Result</dt><dd>Three options are ready, with the cost of each.</dd></dl><div class="btns"><span class="here">Built in this thread</span></div></div></details></div>
-<details class="sec"><summary><b>Working</b><span>1</span></summary><details class="t"><summary class="g"><span class="id">2</span><span class="tk"><span>Explain the limits in the docs</span><span class="tag">OG</span><span class="sub">In review</span></span><span class="c br feat"><span>docs/limits</span><span class="at">PR #13</span></span><span class="c">Sol 6.2</span><span class="c">–</span><span class="n">–</span></summary><div class="panel"><span class="todo"><b>Left to do</b><span>The second review, then the merge.</span></span><dl><dt>Asked</dt><dd>A short page on the limits and what to do when you hit one.</dd><dt>Result</dt><dd>The page is written.</dd></dl><div class="btns"><a class="btn se" href="https://app.t3.codes/threads/sample-environment/sample-lead-2" target="_blank" rel="noopener">Lead<svg class="ar" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 7l4-4M3.6 3H7v3.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></a><a class="btn" href="https://example.com/pull/13" target="_blank" rel="noopener">PR #13<svg class="ar" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 7l4-4M3.6 3H7v3.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></a></div><details class="rv"><summary><b>Reviews</b><span>1 round, last score 8/10</span></summary><div class="rounds"><div class="r rh"><span>Round</span><span>What the review found</span><span>Built by</span><span>Reviewed by</span><span class="n">Score</span></div><div class="r"><span class="id">1</span><span class="fd">The retry example used the wrong header.</span><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-builder-3" target="_blank" rel="noopener">Sol 6.2</a><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-critic-3" target="_blank" rel="noopener">Opus 5.6</a><span class="n">8/10</span></div></div></details></div></details></details>
-<details class="sec"><summary><b>Others</b><span>1</span></summary><details class="t"><summary class="g"><span class="id">4</span><span class="tk"><span>Load test</span><span class="tag">OG</span><span class="sub">Not started</span></span><span class="c br "><span>–</span></span><span class="c">–</span><span class="c">–</span><span class="n">–</span></summary><div class="panel"><span class="todo"><b>Left to do</b><span>Starts when the limits for big clients are set.</span></span><dl><dt>Asked</dt><dd>Check the limits under heavy use.</dd></dl></div></details></details>
-<details class="sec"><summary><b>Done</b><span>2</span></summary><details class="t"><summary class="g"><span class="id">1</span><span class="tk"><span>Limit requests per client</span><span class="tag">OG</span></span><span class="c br main"><span>main</span></span><span class="c">Opus 5.6</span><span class="c">Sol 6.2</span><span class="n">9/10</span></summary><div class="panel"><dl><dt>Asked</dt><dd>Stop one client from using up the whole API.</dd><dt>Result</dt><dd>Too many requests now get a clear error and a time to retry.</dd></dl><div class="btns"><a class="btn se" href="https://app.t3.codes/threads/sample-environment/sample-lead-1" target="_blank" rel="noopener">Lead<svg class="ar" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 7l4-4M3.6 3H7v3.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></a><a class="btn" href="https://example.com/pull/12" target="_blank" rel="noopener">PR #12<svg class="ar" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 7l4-4M3.6 3H7v3.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></a></div><details class="rv"><summary><b>Report</b><span>Lead</span></summary><div class="md"><p>The request limiter is merged. Clients now get a retry time when they reach the limit.</p><p><b>Checks:</b> Concurrent requests and retry headers passed review.</p><p>The docs are in review.</p></div></details><details class="rv"><summary><b>Reviews</b><span>2 rounds, last score 9/10</span></summary><p>The first version let two requests through at once, so the counter was reworked.</p><div class="rounds"><div class="r rh"><span>Round</span><span>What the review found</span><span>Built by</span><span>Reviewed by</span><span class="n">Score</span></div><div class="r"><span class="id">1</span><span class="fd">Two requests at once could pass the limit.</span><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-builder-1" target="_blank" rel="noopener">Opus 5.6</a><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-critic-1" target="_blank" rel="noopener">Sol 6.2</a><span class="n">7/10</span></div><div class="r"><span class="id">2</span><span class="fd">Passed. One small naming fix.</span><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-builder-2" target="_blank" rel="noopener">Opus 5.6</a><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-critic-2" target="_blank" rel="noopener">Sol 6.2</a><span class="n ok">9/10</span></div></div></details></div></details><details class="t"><summary class="g"><span class="id">A</span><span class="tk"><span>Fix a flaky clock test</span><span class="tag x">XTR</span></span><span class="c br main"><span>main</span></span><span class="c">Opus 5.6</span><span class="c">Sol 6.2</span><span class="n">9/10</span></summary><div class="panel"><dl><dt>Why</dt><dd>It failed at random and blocked the checks for task 1.</dd><dt>Result</dt><dd>The test no longer depends on the real clock.</dd></dl><div class="btns"><a class="btn" href="https://github.com/acme/api/pull/12" target="_blank" rel="noopener">PR #12<svg class="ar" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 7l4-4M3.6 3H7v3.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></a></div></div></details></details>
-<details class="sec"><summary><b>Team</b><span>2 leads</span></summary><div class="tr"><span class="id">1</span><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-lead-1" target="_blank" rel="noopener">Limiter</a><span>Sonnet 5.6</span><span>Done</span><span class="n">22m</span></div><div class="tr"><span class="id">2</span><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-lead-2" target="_blank" rel="noopener">Docs</a><span>Terra 6.1</span><span>Working</span><span class="n">10m</span></div></details>
+@media(max-width:560px){body{padding:10px}}
+</style><noscript><style>.option .copy{display:none!important}.option textarea[hidden]{display:block!important}</style></noscript></head><body>
+<header class="dashboard-header">
+<div class="project-heading"><h1>Rate limits for the public API</h1><details class="completion-details"><summary class="completion-trigger" aria-label="1 of 4 requested tasks done"><span class="completion" role="progressbar" aria-label="Task completion" aria-valuenow="1" aria-valuemax="4" aria-valuetext="1 of 4 requested tasks done" title="1 of 4 requested tasks done"><span class="completion-segment" style="--fill:100%"></span><span class="completion-segment" style="--fill:0%"></span><span class="completion-segment" style="--fill:0%"></span><span class="completion-segment" style="--fill:0%"></span></span><span class="completion-percent" aria-hidden="true">25%</span></summary><p class="completion-count">1 of 4 requested tasks done</p></details></div>
+<dl class="header-metrics">
+<div><dt class="metric-static">Agent time</dt><dd><span class="metric-static metric-value time-value">33m</span><button class="metric" type="button" data-view="agent-time-view" aria-controls="task-inspector" aria-pressed="false"><small>Agent time</small><b class="time-value">33m</b></button></dd></div>
+<div><dt>Elapsed</dt><dd id="age" class="metric-value" data-t="2026-01-05T09:00:00.000Z">1h 2m 3s</dd></div>
+<div><dt class="metric-static">Builders</dt><dd><span class="metric-static metric-value ">4+</span><button class="metric" type="button" data-view="builders-view" aria-controls="task-inspector" aria-pressed="false"><small>Builders</small><b class="">4+</b></button></dd></div>
+<div><dt class="metric-static">Reviewers</dt><dd><span class="metric-static metric-value ">4+</span><button class="metric" type="button" data-view="reviewers-view" aria-controls="task-inspector" aria-pressed="false"><small>Reviewers</small><b class="">4+</b></button></dd></div>
+<div><dt>Needs you</dt><dd class="metric-value attention">1</dd></div>
+</dl>
+</header>
+<div id="task-layout" data-preferred="2">
+<aside class="task-list" aria-label="Tasks" tabindex="0" hidden>
+<div class="task-group"><button class="task-group-toggle needs-you" type="button" aria-controls="task-group-0" aria-expanded="false" aria-label="Needs you, 1 task">Needs you<small>1</small></button><div id="task-group-0" hidden><div class="task-item"><button class="task-select" type="button" data-select="3" aria-controls="task-inspector" aria-pressed="false" aria-keyshortcuts="ArrowRight"><span class="task-mark task-status needs-you" aria-hidden="true">◇</span><span><span class="task-name">Choose limits for big clients</span><small>Needs you · PR #14 · limits/large-clients</small></span><span class="task-time"><span class="visually-hidden">Task </span>#3 · 9m</span></button><button type="button" class="team-select" aria-label="Team &amp; project links for task 3" aria-controls="task-inspector" aria-describedby="task-group-0-entry-0"><span id="task-group-0-entry-0">1 builder thread (<span class="models">Sol 6.2</span>) · 1 reviewer thread (<span class="models">Opus 5.6</span>)</span><b aria-hidden="true">›</b></button></div></div></div>
+<div class="task-group"><button class="task-group-toggle working" type="button" aria-controls="task-group-1" aria-expanded="false" aria-label="Working, 1 task">Working<small>1</small></button><div id="task-group-1" hidden><div class="task-item"><button class="task-select" type="button" data-select="2" aria-controls="task-inspector" aria-pressed="false" aria-keyshortcuts="ArrowRight"><span class="task-mark task-status in-review" aria-hidden="true">◑</span><span><span class="task-name">Explain the limits in the docs</span><small>In review · PR #13 · docs/limits</small></span><span class="task-time"><span class="visually-hidden">Task </span>#2 · 8m</span></button><button type="button" class="team-select" aria-label="Team &amp; project links for task 2" aria-controls="task-inspector" aria-describedby="task-group-1-entry-0"><span id="task-group-1-entry-0">1 builder thread (<span class="models">Sol 6.2</span>) · 1 reviewer thread (<span class="models">Opus 5.6</span>)</span><b aria-hidden="true">›</b></button></div></div></div>
+<div class="task-group"><button class="task-group-toggle others" type="button" aria-controls="task-group-2" aria-expanded="false" aria-label="Others, 1 task">Others<small>1</small></button><div id="task-group-2" hidden><div class="task-item"><button class="task-select" type="button" data-select="4" aria-controls="task-inspector" aria-pressed="false" aria-keyshortcuts="ArrowRight"><span class="task-mark task-status not-started" aria-hidden="true">○</span><span><span class="task-name">Load test</span><small>Not started</small></span><span class="task-time"><span class="visually-hidden">Task </span>#4</span></button><button type="button" class="team-select" aria-label="Team &amp; project links for task 4" aria-controls="task-inspector" aria-describedby="task-group-2-entry-0"><span id="task-group-2-entry-0">0 builder threads · 0 reviewer threads</span><b aria-hidden="true">›</b></button></div></div></div>
+<div class="task-group"><button class="task-group-toggle done" type="button" aria-controls="task-group-3" aria-expanded="false" aria-label="Done, 2 tasks">Done<small>2</small></button><div id="task-group-3" hidden><div class="task-item"><button class="task-select" type="button" data-select="1" aria-controls="task-inspector" aria-pressed="false" aria-keyshortcuts="ArrowRight"><span class="task-mark task-status done" aria-hidden="true">✓</span><span><span class="task-name">Limit requests per client</span><small>Done · main</small></span><span class="task-time"><span class="visually-hidden">Task </span>#1 · 16m</span></button><button type="button" class="team-select" aria-label="Team &amp; project links for task 1" aria-controls="task-inspector" aria-describedby="task-group-3-entry-0"><span id="task-group-3-entry-0">2 builder threads (<span class="models">Opus 5.6</span>) · 2 reviewer threads (<span class="models">Sol 6.2</span>)</span><b aria-hidden="true">›</b></button></div><div class="task-item"><button class="task-select" type="button" data-select="A" aria-controls="task-inspector" aria-pressed="false" aria-keyshortcuts="ArrowRight"><span class="task-mark task-status done" aria-hidden="true">✓</span><span><span class="task-name">Fix a flaky clock test</span><span class="tag">Extra</span><small>Done · main</small></span><span class="task-time"><span class="visually-hidden">Task </span>#A</span></button><button type="button" class="team-select" aria-label="Team &amp; project links for task A" aria-controls="task-inspector" aria-describedby="task-group-3-entry-1"><span id="task-group-3-entry-1">Builder count unknown (<span class="models">Opus 5.6</span>) · Reviewer count unknown (<span class="models">Sol 6.2</span>)</span><b aria-hidden="true">›</b></button></div></div></div></aside>
+<div class="inline-tasks">
+<details class="sec attention-section" open><summary class="sh"><h2>Needs you<span>1</span></h2></summary><details class="t decision-row" data-task="3"><summary class="g"><span class="id">3</span><span class="tk"><span class="task-name">Choose limits for big clients</span></span><span class="preview">Choose one of the three proposed limits for large clients.</span></summary><div class="task-content"><div class="pane-header"><span class="task-status needs-you">Needs you</span><small>#3 · 9m session time</small></div><h2 class="view-title">Choose limits for big clients</h2><p class="decision-description">Choose the request limit for large clients. The limit caps requests per client each minute; requests above it receive a retry time.</p><p class="decision-action">Choose one of the three proposed limits for large clients.</p><div class="option"><div class="option-text"><b>1,000 requests per minute</b><p class="requirement">Set the large-client limit to 1,000 requests per minute and return a retry time when exceeded.</p></div><button class="btn copy" type="button" aria-label="Copy 1,000 requests per minute for task 3">Copy</button><span class="copy-status" role="status"></span><textarea hidden readonly aria-label="Message for 1,000 requests per minute">Task 3: Choose limits for big clients
+Dashboard: Rate limits for the public API (thread sample-main)
+Selected option: 1,000 requests per minute
+Requirement: Set the large-client limit to 1,000 requests per minute and return a retry time when exceeded.</textarea></div><div class="option is-recommended"><div class="option-text"><span class="recommended">Recommended</span><b>5,000 requests per minute</b><p class="requirement">Set the large-client limit to 5,000 requests per minute and return a retry time when exceeded.</p><p class="reason">It gives large clients more room while retaining a practical cap.</p></div><button class="btn copy" type="button" aria-label="Copy 5,000 requests per minute for task 3">Copy</button><span class="copy-status" role="status"></span><textarea hidden readonly aria-label="Message for 5,000 requests per minute">Task 3: Choose limits for big clients
+Dashboard: Rate limits for the public API (thread sample-main)
+Selected option: 5,000 requests per minute (recommended)
+Requirement: Set the large-client limit to 5,000 requests per minute and return a retry time when exceeded.</textarea></div><div class="option"><div class="option-text"><b>10,000 requests per minute</b><p class="requirement">Set the large-client limit to 10,000 requests per minute and return a retry time when exceeded.</p></div><button class="btn copy" type="button" aria-label="Copy 10,000 requests per minute for task 3">Copy</button><span class="copy-status" role="status"></span><textarea hidden readonly aria-label="Message for 10,000 requests per minute">Task 3: Choose limits for big clients
+Dashboard: Rate limits for the public API (thread sample-main)
+Selected option: 10,000 requests per minute
+Requirement: Set the large-client limit to 10,000 requests per minute and return a retry time when exceeded.</textarea></div><details class="rv"><summary><b>Reviews</b><span>1 round, last score 9/10</span></summary><div class="rounds"><div class="r rh"><span>Round</span><span>What the review found</span><span>Built by</span><span>Reviewed by</span><span class="n">Score</span></div><div class="r"><span class="id" data-label="Round">1</span><span class="fd" data-label="Found">The three limits are ready. The owner needs to choose how much capacity to reserve for large clients.</span><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-builder-4" target="_blank" rel="noopener" data-label="Built by">Sol 6.2</a><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-critic-4" target="_blank" rel="noopener" data-label="Reviewed by">Opus 5.6</a><span data-label="Score" class="n ok">9/10</span></div></div></details></div><details class="task-team-fallback rv"><summary><b>Team &amp; project links</b></summary><div class="team-view"><div class="pane-header"><button class="back" type="button">← Back to task</button><small>#3</small></div><h2 class="view-title">Choose limits for big clients</h2><p class="view-note">Team &amp; project links</p><div class="release-route" role="group" aria-label="Release stage"><span>Local</span><span>Pushed</span><span aria-current="step">PR #14</span><span>Merged</span><span>Staging</span><span>Production</span></div><dl><dt>Asked</dt><dd>Higher limits for a few large clients.</dd><dt>Result</dt><dd>Three options are ready, with the cost of each.</dd></dl><div class="project-links"><a class="lk" href="https://example.com/public-api" target="_blank" rel="noopener">Repository<svg class="ar" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 7l4-4M3.6 3H7v3.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></a><a class="lk" href="https://example.com/public-api/tree/limits/large-clients" target="_blank" rel="noopener">Branch<svg class="ar" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 7l4-4M3.6 3H7v3.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></a><a class="lk" href="https://example.com/public-api/pull/14" target="_blank" rel="noopener">Draft PR #14<svg class="ar" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 7l4-4M3.6 3H7v3.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></a><a class="lk" href="https://example.com/public-api/pull/14/checks" target="_blank" rel="noopener">Checks<svg class="ar" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 7l4-4M3.6 3H7v3.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></a></div><dl><dt>Branch</dt><dd>limits/large-clients</dd><dt>Location</dt><dd>PR #14</dd></dl><ul class="people"><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-lead-3" target="_blank" rel="noopener">Lead · Large-client limits</a><b>Sonnet 5.6</b><small>Needs you · 1m</small></li><li class="person"><span class="pn">Session · This thread</span><b></b><small>1m</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-builder-4" target="_blank" rel="noopener">Builder</a><b>Sol 6.2</b><small>4m</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-critic-4" target="_blank" rel="noopener">Reviewer</a><b>Opus 5.6</b><small>9/10 · 3m</small></li></ul><p class="view-note">Session time adds up measured work from the recorded threads. A thread can cover several tasks.</p></div></details></details></details>
+<details class="sec" open><summary class="sh"><h2>Working<span>1</span></h2></summary><div class="g cols" aria-hidden="true"><span>#</span><span>Task</span><span>Branch</span><span>Built by</span><span>Reviewed by</span><span class="n">Score</span></div><details class="t" data-task="2" open><summary class="g"><span class="id">2</span><span class="tk"><span class="task-name">Explain the limits in the docs</span><span class="tag">OG</span><span class="sub">In review</span></span><span data-label="Branch" class="c br"><span>docs/limits</span><span class="at">PR #13</span></span><span data-label="Built by" class="c">Sol 6.2</span><span data-label="Reviewed by" class="c" data-empty>–</span><span data-label="Score" class="n" data-empty>–</span></summary><div class="task-content"><div class="pane-header"><span class="task-status in-review">In review</span><small>#2 · 8m session time</small></div><h2 class="view-title">Explain the limits in the docs</h2><div class="release-route" role="group" aria-label="Release stage"><span>Local</span><span>Pushed</span><span aria-current="step">PR #13</span><span>Merged</span><span>Staging</span><span>Production</span></div><div class="task-body"><p class="todo"><b>Left to do</b><span>The second review, then the merge.</span></p><dl><dt>Asked</dt><dd>A short page on the limits and what to do when you hit one.</dd><dt>Result</dt><dd>The page is written.</dd></dl><div class="btns"><a class="btn se" href="https://app.t3.codes/threads/sample-environment/sample-lead-2" target="_blank" rel="noopener">Lead<svg class="ar" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 7l4-4M3.6 3H7v3.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></a><a class="btn" href="https://example.com/pull/13" target="_blank" rel="noopener">PR #13<svg class="ar" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 7l4-4M3.6 3H7v3.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></a></div><details class="rv"><summary><b>Reviews</b><span>1 round, last score 8/10</span></summary><div class="rounds"><div class="r rh"><span>Round</span><span>What the review found</span><span>Built by</span><span>Reviewed by</span><span class="n">Score</span></div><div class="r"><span class="id" data-label="Round">1</span><span class="fd" data-label="Found">The retry example used the wrong header.</span><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-builder-3" target="_blank" rel="noopener" data-label="Built by">Sol 6.2</a><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-critic-3" target="_blank" rel="noopener" data-label="Reviewed by">Opus 5.6</a><span data-label="Score" class="n">8/10</span></div></div></details></div></div><details class="task-team-fallback rv"><summary><b>Team &amp; project links</b></summary><div class="team-view"><div class="pane-header"><button class="back" type="button">← Back to task</button><small>#2</small></div><h2 class="view-title">Explain the limits in the docs</h2><p class="view-note">Team &amp; project links</p><div class="project-links"><a class="lk" href="https://example.com/pull/13" target="_blank" rel="noopener">PR #13<svg class="ar" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 7l4-4M3.6 3H7v3.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></a></div><dl><dt>Branch</dt><dd>docs/limits</dd><dt>Location</dt><dd>PR #13</dd></dl><ul class="people"><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-lead-2" target="_blank" rel="noopener">Lead · Docs</a><b>Terra 6.1</b><small>Working · 1m</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-builder-3" target="_blank" rel="noopener">Builder</a><b>Sol 6.2</b><small>4m</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-critic-3" target="_blank" rel="noopener">Reviewer</a><b>Opus 5.6</b><small>8/10 · 3m</small></li></ul><p class="view-note">Session time adds up measured work from the recorded threads. A thread can cover several tasks.</p></div></details></details></details>
+<details class="sec"><summary class="sh"><h2>Others<span>1</span></h2></summary><div class="g cols" aria-hidden="true"><span>#</span><span>Task</span><span>Branch</span><span>Built by</span><span>Reviewed by</span><span class="n">Score</span></div><details class="t" data-task="4"><summary class="g"><span class="id">4</span><span class="tk"><span class="task-name">Load test</span><span class="tag">OG</span><span class="sub">Not started</span></span><span data-label="Branch" class="c br" data-empty><span>–</span></span><span data-label="Built by" class="c" data-empty>–</span><span data-label="Reviewed by" class="c" data-empty>–</span><span data-label="Score" class="n" data-empty>–</span></summary><div class="task-content"><div class="pane-header"><span class="task-status not-started">Not started</span><small>#4</small></div><h2 class="view-title">Load test</h2><div class="task-body"><p class="todo"><b>Left to do</b><span>Starts when the limits for big clients are set.</span></p><dl><dt>Asked</dt><dd>Check the limits under heavy use.</dd></dl></div></div><details class="task-team-fallback rv"><summary><b>Team &amp; project links</b></summary><div class="team-view"><div class="pane-header"><button class="back" type="button">← Back to task</button><small>#4</small></div><h2 class="view-title">Load test</h2><p class="view-note">Team &amp; project links</p><p class="view-note">No team or project links recorded.</p></div></details></details></details>
+<details class="sec done-section"><summary class="sh"><h2>Done<span>2</span></h2></summary><div class="g cols" aria-hidden="true"><span>#</span><span>Task</span><span>Branch</span><span>Built by</span><span>Reviewed by</span><span class="n">Score</span></div><details class="t" data-task="1"><summary class="g"><span class="id">1</span><span class="tk"><span class="task-name">Limit requests per client</span><span class="tag">OG</span></span><span data-label="Branch" class="c br"><span>main</span></span><span data-label="Built by" class="c">Opus 5.6</span><span data-label="Reviewed by" class="c">Sol 6.2</span><span data-label="Score" class="n">9/10</span></summary><div class="task-content"><div class="pane-header"><span class="task-status done">Done</span><small>#1 · 16m session time</small></div><h2 class="view-title">Limit requests per client</h2><div class="task-body"><dl><dt>Asked</dt><dd>Stop one client from using up the whole API.</dd><dt>Result</dt><dd>Too many requests now get a clear error and a time to retry.</dd></dl><div class="btns"><a class="btn se" href="https://app.t3.codes/threads/sample-environment/sample-lead-1" target="_blank" rel="noopener">Lead<svg class="ar" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 7l4-4M3.6 3H7v3.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></a><a class="btn" href="https://example.com/pull/12" target="_blank" rel="noopener">PR #12<svg class="ar" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 7l4-4M3.6 3H7v3.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></a></div><details class="rv"><summary><b>Report</b><span>Lead</span></summary><div class="md"><p>The request limiter is merged. Clients now get a retry time when they reach the limit.</p><p><b>Checks:</b> Concurrent requests and retry headers passed review.</p><p>The docs are in review.</p></div></details><details class="rv"><summary><b>Reviews</b><span>2 rounds, last score 9/10</span></summary><p>The first version let two requests through at once, so the counter was reworked.</p><div class="rounds"><div class="r rh"><span>Round</span><span>What the review found</span><span>Built by</span><span>Reviewed by</span><span class="n">Score</span></div><div class="r"><span class="id" data-label="Round">1</span><span class="fd" data-label="Found">Two requests at once could pass the limit.</span><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-builder-1" target="_blank" rel="noopener" data-label="Built by">Opus 5.6</a><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-critic-1" target="_blank" rel="noopener" data-label="Reviewed by">Sol 6.2</a><span data-label="Score" class="n">7/10</span></div><div class="r"><span class="id" data-label="Round">2</span><span class="fd" data-label="Found">Passed. One small naming fix.</span><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-builder-2" target="_blank" rel="noopener" data-label="Built by">Opus 5.6</a><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-critic-2" target="_blank" rel="noopener" data-label="Reviewed by">Sol 6.2</a><span data-label="Score" class="n ok">9/10</span></div></div></details></div></div><details class="task-team-fallback rv"><summary><b>Team &amp; project links</b></summary><div class="team-view"><div class="pane-header"><button class="back" type="button">← Back to task</button><small>#1</small></div><h2 class="view-title">Limit requests per client</h2><p class="view-note">Team &amp; project links</p><div class="project-links"><a class="lk" href="https://example.com/pull/12" target="_blank" rel="noopener">PR #12<svg class="ar" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 7l4-4M3.6 3H7v3.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></a></div><dl><dt>Branch</dt><dd>main</dd><dt>Score</dt><dd>9/10</dd></dl><ul class="people"><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-lead-1" target="_blank" rel="noopener">Lead · Limiter</a><b>Sonnet 5.6</b><small>Done · 2m</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-builder-1" target="_blank" rel="noopener">Builder</a><b>Opus 5.6</b><small>4m</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-critic-1" target="_blank" rel="noopener">Reviewer</a><b>Sol 6.2</b><small>7/10 · 3m</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-builder-2" target="_blank" rel="noopener">Builder</a><b>Opus 5.6</b><small>4m</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-critic-2" target="_blank" rel="noopener">Reviewer</a><b>Sol 6.2</b><small>9/10 · 3m</small></li></ul><p class="view-note">Session time adds up measured work from the recorded threads. A thread can cover several tasks.</p></div></details></details><details class="t" data-task="A"><summary class="g"><span class="id">A</span><span class="tk"><span class="task-name">Fix a flaky clock test</span><span class="tag x">XTR</span></span><span data-label="Branch" class="c br"><span>main</span></span><span data-label="Built by" class="c">Opus 5.6</span><span data-label="Reviewed by" class="c">Sol 6.2</span><span data-label="Score" class="n">9/10</span></summary><div class="task-content"><div class="pane-header"><span class="task-status done">Done</span><small>#A</small></div><h2 class="view-title">Fix a flaky clock test</h2><div class="task-body"><dl><dt>Why</dt><dd>It failed at random and blocked the checks for task 1.</dd><dt>Result</dt><dd>The test no longer depends on the real clock.</dd></dl><div class="btns"><a class="btn" href="https://example.com/pull/12" target="_blank" rel="noopener">PR #12<svg class="ar" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 7l4-4M3.6 3H7v3.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></a></div></div></div><details class="task-team-fallback rv"><summary><b>Team &amp; project links</b></summary><div class="team-view"><div class="pane-header"><button class="back" type="button">← Back to task</button><small>#A</small></div><h2 class="view-title">Fix a flaky clock test</h2><p class="view-note">Team &amp; project links</p><div class="project-links"><a class="lk" href="https://example.com/pull/12" target="_blank" rel="noopener">PR #12<svg class="ar" viewBox="0 0 10 10" aria-hidden="true"><path d="M3 7l4-4M3.6 3H7v3.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></a></div><dl><dt>Branch</dt><dd>main</dd><dt>Score</dt><dd>9/10</dd></dl><ul class="people"><li class="person"><span class="pn">Builder</span><b>Opus 5.6</b><small>No thread recorded</small></li><li class="person"><span class="pn">Reviewer</span><b>Sol 6.2</b><small>9/10 · No thread recorded</small></li></ul></div></details></details></details>
+
+<details class="sec"><summary class="sh"><h2>Team<span>3 leads</span></h2></summary><div class="tr"><span class="id" data-label="Task">1</span><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-lead-1" target="_blank" rel="noopener" data-label="Lead">Limiter</a><span data-label="Model">Sonnet 5.6</span><span data-label="Status">Done</span><span class="n" data-label="Time">22m</span></div><div class="tr"><span class="id" data-label="Task">2</span><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-lead-2" target="_blank" rel="noopener" data-label="Lead">Docs</a><span data-label="Model">Terra 6.1</span><span data-label="Status">Working</span><span class="n" data-label="Time">10m</span></div><div class="tr"><span class="id" data-label="Task">3</span><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-lead-3" target="_blank" rel="noopener" data-label="Lead">Large-client limits</a><span data-label="Model">Sonnet 5.6</span><span data-label="Status">Needs you</span><span class="n" data-label="Time">–</span></div></details></div>
+<article id="task-inspector" class="task-inspector" aria-label="Task details" aria-keyshortcuts="ArrowLeft" tabindex="0" hidden><p class="inspector-empty">No tasks yet.</p></article>
+</div>
+<div hidden>
+<div id="agent-time-view" class="metric-view"><div class="pane-header"><button class="back" type="button">← Back to task</button><small>Across 5 tasks</small></div><h2>Agent time</h2><ul class="people"><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-lead-1" target="_blank" rel="noopener">Lead · Limiter</a><b>Sonnet 5.6</b><small>Done · 2m · 1 task</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-lead-2" target="_blank" rel="noopener">Lead · Docs</a><b>Terra 6.1</b><small>Working · 1m · 1 task</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-lead-3" target="_blank" rel="noopener">Lead · Large-client limits</a><b>Sonnet 5.6</b><small>Needs you · 1m · 1 task</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-builder-1" target="_blank" rel="noopener">Builder</a><b>Opus 5.6</b><small>4m · 1 task</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-critic-1" target="_blank" rel="noopener">Reviewer</a><b>Sol 6.2</b><small>3m · 1 task</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-builder-2" target="_blank" rel="noopener">Builder</a><b>Opus 5.6</b><small>4m · 1 task</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-critic-2" target="_blank" rel="noopener">Reviewer</a><b>Sol 6.2</b><small>3m · 1 task</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-builder-3" target="_blank" rel="noopener">Builder</a><b>Sol 6.2</b><small>4m · 1 task</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-critic-3" target="_blank" rel="noopener">Reviewer</a><b>Opus 5.6</b><small>3m · 1 task</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-builder-4" target="_blank" rel="noopener">Builder</a><b>Sol 6.2</b><small>4m · 1 task</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-critic-4" target="_blank" rel="noopener">Reviewer</a><b>Opus 5.6</b><small>3m · 1 task</small></li><li class="person"><span class="pn">Session · This thread</span><b></b><small>1m · 1 task</small></li></ul><p class="view-note">Project agent time totals 33m, including parallel work.</p></div>
+<div id="builders-view" class="metric-view"><div class="pane-header"><button class="back" type="button">← Back to task</button><small>Across 5 tasks</small></div><h2>Builders</h2><ul class="people"><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-builder-1" target="_blank" rel="noopener">Builder</a><b>Opus 5.6</b><small>4m · 1 task</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-builder-2" target="_blank" rel="noopener">Builder</a><b>Opus 5.6</b><small>4m · 1 task</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-builder-3" target="_blank" rel="noopener">Builder</a><b>Sol 6.2</b><small>4m · 1 task</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-builder-4" target="_blank" rel="noopener">Builder</a><b>Sol 6.2</b><small>4m · 1 task</small></li></ul><p class="view-note">Each recorded thread counts once for this role, even when it worked on multiple tasks. Some thread IDs are missing, so the total is unknown.</p></div>
+<div id="reviewers-view" class="metric-view"><div class="pane-header"><button class="back" type="button">← Back to task</button><small>Across 5 tasks</small></div><h2>Reviewers</h2><ul class="people"><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-critic-1" target="_blank" rel="noopener">Reviewer</a><b>Sol 6.2</b><small>3m · 1 task</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-critic-2" target="_blank" rel="noopener">Reviewer</a><b>Sol 6.2</b><small>3m · 1 task</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-critic-3" target="_blank" rel="noopener">Reviewer</a><b>Opus 5.6</b><small>3m · 1 task</small></li><li class="person"><a class="lk" href="https://app.t3.codes/threads/sample-environment/sample-critic-4" target="_blank" rel="noopener">Reviewer</a><b>Opus 5.6</b><small>3m · 1 task</small></li></ul><p class="view-note">Each recorded thread counts once for this role, even when it worked on multiple tasks. Some thread IDs are missing, so the total is unknown.</p></div>
+</div>
+<footer class="dashboard-footer">Updated <time datetime="2026-01-05T10:02:03.000Z">10:02 UTC</time></footer>
 <script>(()=>{const a=document.getElementById('age'),t=Date.parse(a.dataset.t),D=function duration(seconds, parts = 3) {
   let rest = Math.max(0, Math.floor(seconds));
   const out = [];
@@ -51,4 +270,147 @@ html{background:var(--background)}body{max-width:760px;margin:0 auto;padding:16p
     if (out.length === parts) break;
   }
   return out.join(' ') || '0s';
-};setInterval(()=>{a.textContent=D((Date.now()-t)/1000)},1000)})()</script></body></html>
+};setInterval(()=>{a.textContent=D((Date.now()-t)/1000)},1000)})();(()=>{
+  document.addEventListener('click',async event=>{
+    const button=event.target.closest('.copy');
+    if(!button)return;
+    const status=button.parentElement.querySelector('.copy-status');
+    const fallback=button.parentElement.querySelector('textarea');
+    status.textContent='';
+    let copied=false;
+    if(navigator.clipboard?.writeText){
+      try{
+        await navigator.clipboard.writeText(fallback.value);
+        copied=true;
+      }catch{
+        // Sandboxed cards can deny the Clipboard API.
+      }
+    }
+    if(!copied){
+      fallback.hidden=false;
+      fallback.focus();
+      fallback.select();
+      try{
+        copied=document.execCommand('copy');
+      }catch{
+        // Leave the selected message available for manual copy.
+      }
+      if(copied)button.focus();
+    }
+    fallback.hidden=copied;
+    status.textContent=copied?'Copied':'Copy the selected message.';
+  });
+})();(function taskInspector() {
+  const layout = document.getElementById('task-layout');
+  if (!layout?.querySelector) return;
+  const list = layout.querySelector('.task-list');
+  const fallback = layout.querySelector('.inline-tasks');
+  const panel = layout.querySelector('.task-inspector');
+  const groups = [...list.querySelectorAll('.task-group-toggle[aria-expanded]')].map(toggle => toggle.parentElement);
+  const metrics = [...document.querySelectorAll('.metric')];
+  const tasks = new Map([...fallback.querySelectorAll('.t')].map(row => [row.dataset.task, {
+    details: row.querySelector('.task-content'), team: row.querySelector('.team-view'),
+  }]));
+  const buttons = [...list.querySelectorAll('.task-select')];
+  const empty = panel.firstElementChild;
+  let selected;
+  let origin;
+  let detailsScroll = 0;
+
+  function reveal(view) {
+    panel.replaceChildren(view);
+    panel.scrollTop = 0;
+  }
+
+  function back() {
+    reveal(selected ? tasks.get(selected.dataset.select).details : empty);
+    panel.scrollTop = detailsScroll;
+    const previous = origin;
+    origin = undefined;
+    metrics.forEach(button => button.setAttribute('aria-pressed', 'false'));
+    previous.focus();
+  }
+
+  function select(button) {
+    selected?.setAttribute('aria-pressed', 'false');
+    selected?.parentElement.classList.remove('is-selected');
+    selected = button;
+    selected.setAttribute('aria-pressed', 'true');
+    selected.parentElement.classList.add('is-selected');
+    origin = undefined;
+    metrics.forEach(metric => metric.setAttribute('aria-pressed', 'false'));
+    reveal(tasks.get(button.dataset.select).details);
+  }
+
+  function alternate(button, view) {
+    if (!origin) detailsScroll = panel.scrollTop;
+    origin = button;
+    metrics.forEach(metric => metric.setAttribute('aria-pressed', String(metric === button)));
+    reveal(view);
+    (view.querySelector('.back') ?? panel).focus();
+  }
+
+  function expand(group) {
+    for (const section of groups) {
+      section.firstElementChild.setAttribute('aria-expanded', String(section === group));
+      section.lastElementChild.hidden = section !== group;
+    }
+  }
+
+  for (const group of groups) {
+    const toggle = group.firstElementChild;
+    toggle.addEventListener('click', () => {
+      if (toggle.getAttribute('aria-expanded') === 'true') {
+        expand(null);
+      } else {
+        expand(group);
+        select(group.contains(selected) ? selected : group.querySelector('.task-select'));
+      }
+    });
+  }
+  for (const button of buttons) {
+    button.addEventListener('click', event => {
+      if (selected !== button || origin) select(button);
+      if (!event.detail) panel.focus();
+      else if (panel.getBoundingClientRect().top < 0) panel.scrollIntoView({ block: 'start' });
+    });
+    button.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowRight' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      event.preventDefault();
+      button.click();
+    });
+    const team = button.nextElementSibling;
+    team.addEventListener('click', () => {
+      if (selected !== button) select(button);
+      alternate(team, tasks.get(button.dataset.select).team);
+    });
+  }
+
+  for (const metric of metrics) {
+    const view = document.getElementById(metric.dataset.view);
+    metric.addEventListener('click', () => origin === metric ? back() : alternate(metric, view));
+  }
+  panel.addEventListener('click', event => {
+    if (!event.target.closest('.back')) return;
+    back();
+  });
+  panel.addEventListener('keydown', event => {
+    if (event.target !== panel || event.key !== 'ArrowLeft' || !selected ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    if (origin) back();
+    else if (selected.parentElement.parentElement.hidden) selected.closest('.task-group').firstElementChild.focus();
+    else selected.focus();
+  });
+
+  const preferred = buttons.find(button => button.dataset.select === layout.dataset.preferred);
+  const needsYou = groups.find(group => group.firstElementChild.classList.contains('needs-you'));
+  expand(preferred?.closest('.task-group') ?? needsYou);
+  const initial = preferred ?? needsYou?.querySelector('.task-select') ?? buttons[0];
+  if (initial) select(initial);
+  layout.classList.add('is-enhanced');
+  layout.closest('#card, body').classList.add('is-enhanced');
+  fallback.hidden = true;
+  list.hidden = false;
+  panel.hidden = false;
+})()</script></body></html>
